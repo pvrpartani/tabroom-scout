@@ -536,7 +536,7 @@ app.post('/api/tournaments/:tournId/auto-scout', async (req, res) => {
       }
     }
 
-    const pastToCrawl = candidateIds.slice(0, Math.min(Number(maxPastTourns) || 8, 10));
+    const pastToCrawl = candidateIds.slice(0, Math.min(Number(maxPastTourns) || 10, 12));
     const crawledPast = [];
     for (let i = 0; i < pastToCrawl.length; i++) {
       const pastId = pastToCrawl[i];

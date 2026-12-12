@@ -81,7 +81,7 @@ export default function App() {
           eventId: eventId ? Number(eventId) : null,
           eventFamily: eventFamily !== 'ALL' ? eventFamily : null,
           teamLimit: 15,
-          maxPastTourns: 8,
+          maxPastTourns: 10,
         }),
       });
       const data = await res.json();

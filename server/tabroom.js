@@ -9,9 +9,11 @@ const USER_AGENT = 'TabroomScout/1.0 (+https://github.com/pvrpartani/tabroom-sco
 export const FALL_2026_CIRCUIT_IDS = [
   39935, // Stephen Stewart Memorial Invitational (Sep 2026, CA)
   40450, // Jack Howe Memorial Tournament (Oct 2026, CA)
+  41209, // CFL Super Debate 1 (Oct 2026, CA)
   40374, // Quarry Lane Invitational (Oct 2026, CA)
   39906, // The Meadows School Invitational (Oct 2026, NV)
   40494, // Damus Hollywood Invitational (Nov 2026, CA)
+  41214, // CFL LD PF (Nov 2026, CA)
   38061, // Apple Valley MinneApple Debate Tournament (Nov 2026, MN)
   39301, // Glenbrooks Speech and Debate Tournament (Nov 2026, IL/Online)
   41206, // DVC Viking Invitational (Nov 2026, CA)

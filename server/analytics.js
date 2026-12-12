@@ -113,16 +113,60 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
     tournMap.set(t.tourn_id, t);
   }
 
-  // Query all historical ballots for the target team_keys in one pass
-  const teamKeys = [...new Set(targetEntries.map((e) => e.team_key))];
+  // Build student_id -> all team_keys map across the DB so students who switch events (CX/PF <-> LD) or partners keep their full history
+  const teamKeysByStudentId = new Map();
+  const entryTournsByStudentId = new Map();
+  for (const row of db.prepare('SELECT tourn_id, team_key, student_ids_json FROM entries WHERE dropped = 0').all()) {
+    let sids = [];
+    try {
+      sids = JSON.parse(row.student_ids_json || '[]');
+    } catch {
+      continue;
+    }
+    for (const sid of sids) {
+      const s = String(sid);
+      if (!teamKeysByStudentId.has(s)) teamKeysByStudentId.set(s, new Set());
+      teamKeysByStudentId.get(s).add(row.team_key);
+      if (row.tourn_id !== tournId) {
+        if (!entryTournsByStudentId.has(s)) entryTournsByStudentId.set(s, new Set());
+        entryTournsByStudentId.get(s).add(row.tourn_id);
+      }
+    }
+  }
+
+  // Collect all relevant team_keys (exact + individual student_id matches)
+  const expandedKeySet = new Set();
+  const keysForEntry = new Map(); // entry_id -> { exactKey, fallbackKeys }
+  for (const e of targetEntries) {
+    expandedKeySet.add(e.team_key);
+    let sids = [];
+    try {
+      sids = JSON.parse(e.student_ids_json || '[]').map(String);
+    } catch {
+      sids = [];
+    }
+    const related = new Set([e.team_key]);
+    for (const sid of sids) {
+      const set = teamKeysByStudentId.get(sid);
+      if (set) {
+        for (const tk of set) {
+          related.add(tk);
+          expandedKeySet.add(tk);
+        }
+      }
+    }
+    keysForEntry.set(e.entry_id, { sids, exactKey: e.team_key, allKeys: [...related] });
+  }
+
+  const allLookupKeys = [...expandedKeySet];
   const ballotsByTeam = new Map();
   const entriesCountByTeam = new Map();
 
-  if (teamKeys.length > 0) {
+  if (allLookupKeys.length > 0) {
     // Chunk IN clauses safely for SQLite
     const chunkSize = 400;
-    for (let i = 0; i < teamKeys.length; i += chunkSize) {
-      const chunk = teamKeys.slice(i, i + chunkSize);
+    for (let i = 0; i < allLookupKeys.length; i += chunkSize) {
+      const chunk = allLookupKeys.slice(i, i + chunkSize);
       const placeholders = chunk.map(() => '?').join(',');
 
       const rows = db.prepare(`
@@ -151,9 +195,25 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
 
   // Analyze each team
   const teams = targetEntries.map((entry) => {
-    const rawHistory = ballotsByTeam.get(entry.team_key) || [];
-    // When scouting an upcoming tournament, strictly use past tournaments' ballots
-    const history = isUpcoming ? rawHistory.filter((b) => b.tourn_id !== tournId) : rawHistory;
+    const metaKeys = keysForEntry.get(entry.entry_id) || { sids: [], exactKey: entry.team_key, allKeys: [entry.team_key] };
+    const exactBallots = ballotsByTeam.get(entry.team_key) || [];
+    const exactFiltered = isUpcoming ? exactBallots.filter((b) => b.tourn_id !== tournId) : exactBallots;
+
+    // For solo entries (LD/Congress), ALWAYS include all past ballots for that student across any event/partnership.
+    // For 2-person teams (PF/CX), prefer exact partnership ballots, falling back to individual student history if new partnership.
+    let history = exactFiltered;
+    if (metaKeys.sids.length === 1 || exactFiltered.length === 0) {
+      const combined = [];
+      for (const tk of metaKeys.allKeys) {
+        const list = ballotsByTeam.get(tk) || [];
+        for (const b of list) {
+          if (isUpcoming && b.tourn_id === tournId) continue;
+          combined.push(b);
+        }
+      }
+      combined.sort((a, b) => (b.tourn_date || '').localeCompare(a.tourn_date || '') || b.id - a.id);
+      history = combined;
+    }
     // Deduplicate panel ballots into unique rounds for W-L record (majority vote wins the round)
     const roundMap = new Map();
     for (const b of history) {
