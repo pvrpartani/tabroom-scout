@@ -127,7 +127,7 @@ Rules:
 - Never invent statistics or rounds that are not in the data. If historical ballot data is sparse or 0 (e.g., an upcoming tournament without past circuit tournaments crawled yet), explicitly state what is known from the entry/judge pool and recommend which past circuit tournaments to crawl next.
 - Write cleanly in Markdown with crisp headings and bullet points. Keep every insight practical and specific—no generic debate platitudes.`;
 
-export async function analyzeTournamentWithGemini({ apiKey, model, report, forceRefresh = false }) {
+export async function analyzeTournamentWithGemini({ apiKey, model, report, filterLabel = 'All Debate Events', forceRefresh = false }) {
   const { tournament, summary, teams, judges, top_schools, topic_breakdown, db_summary } = report;
 
   const compactTeams = teams.slice(0, 25).map((t) => ({
@@ -135,6 +135,7 @@ export async function analyzeTournamentWithGemini({ apiKey, model, report, force
     name: t.entry_name,
     school: t.school_name,
     event: t.event_family,
+    division: t.event_name,
     comps: t.tournaments_count,
     record: `${t.wins}-${t.losses}`,
     win_rate: t.win_rate,
@@ -158,11 +159,12 @@ export async function analyzeTournamentWithGemini({ apiKey, model, report, force
     avg_pts: j.avg_speaker_points,
   }));
 
-  const cacheKey = `overview:${tournament.tourn_id}:${db_summary.ballots}:${summary.total_entries}:${summary.total_judges}`;
+  const cacheKey = `overview:${tournament.tourn_id}:${filterLabel}:${db_summary.ballots}:${summary.total_entries}:${summary.total_judges}`;
 
-  const prompt = `Analyze this high school debate tournament and produce an Executive Scouting & Prep Brief.
+  const prompt = `Analyze this high school debate tournament and produce an Executive Scouting & Prep Brief scoped strictly to: ${filterLabel}.
 
 TOURNAMENT: ${tournament.name} (${tournament.start_date} to ${tournament.end_date}, ${tournament.city} ${tournament.state})
+ACTIVE FILTER SCOPE: ${filterLabel}
 SUMMARY: ${JSON.stringify(summary)}
 DATABASE CONTEXT: ${JSON.stringify(db_summary)}
 TOP SCHOOLS: ${JSON.stringify(top_schools.slice(0, 10))}

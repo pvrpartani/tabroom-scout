@@ -180,10 +180,13 @@ app.post('/api/tournaments/:tournId/ai/overview', async (req, res) => {
     const report = getTournamentReport(tournId, { eventId, eventFamily });
     if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
 
+    const selectedEv = eventId ? report.events.find((e) => e.event_id === Number(eventId)) : null;
+    const filterLabel = selectedEv ? selectedEv.name : eventFamily && eventFamily !== 'ALL' ? `${eventFamily} Debate` : 'All Debate Events';
+
     const apiKey = resolveApiKey(req);
     const model = resolveModel(req);
-    const result = await analyzeTournamentWithGemini({ apiKey, model, report, forceRefresh: Boolean(forceRefresh) });
-    res.json({ ok: true, ...result });
+    const result = await analyzeTournamentWithGemini({ apiKey, model, report, filterLabel, forceRefresh: Boolean(forceRefresh) });
+    res.json({ ok: true, filter_label: filterLabel, ...result });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }

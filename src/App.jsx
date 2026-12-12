@@ -524,6 +524,13 @@ export default function App() {
                 <div className="ai-panel-title">
                   <Sparkles size={16} />
                   <span>Gemini AI Coach — Executive Tournament Scouting Brief</span>
+                  <span className="event-chip">
+                    {eventId
+                      ? report.events.find((e) => String(e.event_id) === String(eventId))?.name || 'Filtered Division'
+                      : eventFamily !== 'ALL'
+                      ? `${eventFamily} Only`
+                      : 'All Debate'}
+                  </span>
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   {aiOverview && (
