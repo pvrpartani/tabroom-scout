@@ -1,8 +1,45 @@
-import React from 'react';
-import { X, Trophy, Layers } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Trophy, Layers, Sparkles, Loader2, RefreshCw } from 'lucide-react';
+import AiMarkdown from './AiMarkdown.jsx';
 
-export default function TeamDrawer({ team, onClose }) {
+export default function TeamDrawer({ team, tournId, geminiApiKey, onNeedKey, onClose }) {
+  const [aiContent, setAiContent] = useState('');
+  const [aiMeta, setAiMeta] = useState(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
+
+  useEffect(() => {
+    setAiContent('');
+    setAiMeta(null);
+    setAiError('');
+  }, [team?.team_key]);
+
   if (!team) return null;
+
+  async function runAiScout(forceRefresh = false) {
+    setAiLoading(true);
+    setAiError('');
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (geminiApiKey) headers['x-gemini-api-key'] = geminiApiKey;
+      const res = await fetch(`/api/tournaments/${tournId}/ai/team`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ teamKey: team.team_key, forceRefresh }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        if ((data.error || '').toLowerCase().includes('api key')) onNeedKey?.();
+        throw new Error(data.error || 'Gemini AI request failed.');
+      }
+      setAiContent(data.content);
+      setAiMeta({ model: data.model, cached: data.cached });
+    } catch (err) {
+      setAiError(err.message);
+    } finally {
+      setAiLoading(false);
+    }
+  }
 
   return (
     <div className="overlay" onClick={onClose}>
@@ -25,6 +62,43 @@ export default function TeamDrawer({ team, onClose }) {
         </div>
 
         <div className="drawer-body">
+          {/* Gemini AI Team Scouting Panel */}
+          <div className="ai-panel">
+            <div className="ai-panel-header">
+              <div className="ai-panel-title">
+                <Sparkles size={15} /> Gemini AI — How to Beat {team.entry_name}
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {aiContent && (
+                  <button className="btn btn-secondary btn-sm" onClick={() => runAiScout(true)} disabled={aiLoading}>
+                    <RefreshCw size={12} className={aiLoading ? 'spin' : ''} /> Regenerate
+                  </button>
+                )}
+                {!aiContent && (
+                  <button className="btn btn-primary btn-sm" onClick={() => runAiScout(false)} disabled={aiLoading}>
+                    {aiLoading ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+                    {aiLoading ? 'Analyzing...' : 'Generate AI Scout Report'}
+                  </button>
+                )}
+              </div>
+            </div>
+            {(aiError || aiContent) && (
+              <div className="ai-panel-body">
+                {aiError && <div className="alert alert-error" style={{ marginBottom: 0 }}>{aiError}</div>}
+                {aiContent && (
+                  <>
+                    <AiMarkdown content={aiContent} />
+                    {aiMeta && (
+                      <div className="sub-cell mono" style={{ marginTop: 10 }}>
+                        Powered by {aiMeta.model} {aiMeta.cached ? '· cached' : '· live'}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="drawer-stats">
             <div className="mini-stat">
               <div className="mini-stat-label">Power Score</div>

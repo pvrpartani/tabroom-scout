@@ -18,7 +18,8 @@ Supports **all high school debate formats**: Public Forum (PF), Lincoln-Douglas 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/pvrpartani/tabroom-scout)
 
 1. Click **Deploy to Render** above (or go to [render.com](https://render.com), sign in with GitHub, and select `pvrpartani/tabroom-scout`).
-2. Render automatically reads `render.yaml`, selects the **Free** plan, builds the app, and gives you a live `https://tabroom-scout.onrender.com` URL your whole debate team can open in any browser.
+2. Render automatically reads `render.yaml`, selects the **Free** plan, and prompts for `GEMINI_API_KEY` (get a free key at [Google AI Studio](https://aistudio.google.com/apikey) to enable smart Gemini AI tournament, team, judge, and pre-round analysis for your entire team).
+3. Click **Apply** to get your live `https://tabroom-scout.onrender.com` URL.
 
 > **Note on free tier:** Render's free tier sleeps after 15 minutes of inactivity (takes ~30s to wake on the first visit) and resets the local SQLite cache on redeploy — just re-paste or batch-crawl your tournament links anytime.
 

@@ -1,16 +1,22 @@
 import React, { useState } from 'react';
-import { Swords, Copy, Check, Loader2 } from 'lucide-react';
+import { Swords, Sparkles, Copy, Check, Loader2 } from 'lucide-react';
+import AiMarkdown from './AiMarkdown.jsx';
 
-export default function PrepBriefTab({ tournId, teams, judges }) {
+export default function PrepBriefTab({ tournId, teams, judges, geminiApiKey, onNeedKey }) {
   const [ourTeamKey, setOurTeamKey] = useState('');
   const [opponentTeamKey, setOpponentTeamKey] = useState(teams[0]?.team_key || '');
   const [judgeKey, setJudgeKey] = useState(judges[0]?.judge_key || '');
   const [brief, setBrief] = useState(null);
+  const [aiContent, setAiContent] = useState('');
+  const [aiMeta, setAiMeta] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
   const [copied, setCopied] = useState(false);
 
   async function runBrief() {
     setLoading(true);
+    setAiError('');
     try {
       const res = await fetch(`/api/tournaments/${tournId}/prep-brief`, {
         method: 'POST',
@@ -24,16 +30,42 @@ export default function PrepBriefTab({ tournId, teams, judges }) {
     }
   }
 
+  async function runAiGameplan(forceRefresh = false) {
+    setAiLoading(true);
+    setAiError('');
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (geminiApiKey) headers['x-gemini-api-key'] = geminiApiKey;
+      const res = await fetch(`/api/tournaments/${tournId}/ai/prep-brief`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ourTeamKey, opponentTeamKey, judgeKey, forceRefresh }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        if ((data.error || '').toLowerCase().includes('api key')) onNeedKey?.();
+        throw new Error(data.error || 'Gemini AI request failed.');
+      }
+      if (data.brief) setBrief(data.brief);
+      setAiContent(data.content);
+      setAiMeta({ model: data.model, cached: data.cached });
+    } catch (err) {
+      setAiError(err.message);
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
   function copyBrief() {
-    if (!brief) return;
+    if (!brief && !aiContent) return;
     const text = [
-      `# Pre-Round Prep Brief — ${brief.tournament.name}`,
-      brief.our_team ? `Our Team: ${brief.our_team.entry_name} (${brief.our_team.school_name})` : null,
-      brief.opponent ? `Opponent: ${brief.opponent.entry_name} (${brief.opponent.school_name}) | ${brief.opponent.wins}-${brief.opponent.losses} | Power ${brief.opponent.power_score}` : null,
-      brief.judge ? `Judge: ${brief.judge.full_name} (${brief.judge.school_name}) | ${brief.judge.bias_label}` : null,
+      brief ? `# Pre-Round Prep Brief — ${brief.tournament.name}` : '# Pre-Round Prep Brief',
+      brief?.our_team ? `Our Team: ${brief.our_team.entry_name} (${brief.our_team.school_name})` : null,
+      brief?.opponent ? `Opponent: ${brief.opponent.entry_name} (${brief.opponent.school_name}) | ${brief.opponent.wins}-${brief.opponent.losses} | Power ${brief.opponent.power_score}` : null,
+      brief?.judge ? `Judge: ${brief.judge.full_name} (${brief.judge.school_name}) | ${brief.judge.bias_label}` : null,
       '',
-      '## Key Recommendations',
-      ...brief.recommendations.map((r) => `- ${r}`),
+      aiContent ? `## Gemini AI Gameplan\n${aiContent}` : null,
+      brief?.recommendations?.length ? `\n## Statistical Signals\n${brief.recommendations.map((r) => `- ${r}`).join('\n')}` : null,
     ]
       .filter(Boolean)
       .join('\n');
@@ -106,33 +138,60 @@ export default function PrepBriefTab({ tournId, teams, judges }) {
         </div>
       </div>
 
-      <div style={{ padding: '16px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border)' }}>
+      <div style={{ padding: '16px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', borderBottom: '1px solid var(--border)' }}>
         <div style={{ color: 'var(--ink-secondary)', fontSize: 13 }}>
-          Combines opponent side splits, judge Aff/Neg skew, squirrel rate, and head-to-head history.
+          Combines opponent side splits, judge Aff/Neg skew, squirrel rate, and Gemini AI coaching.
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          {brief && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {(brief || aiContent) && (
             <button className="btn btn-secondary btn-sm" onClick={copyBrief}>
               {copied ? <Check size={14} /> : <Copy size={14} />}
               {copied ? 'Copied' : 'Copy Markdown'}
             </button>
           )}
-          <button className="btn btn-primary btn-sm" onClick={runBrief} disabled={loading}>
+          <button className="btn btn-secondary btn-sm" onClick={runBrief} disabled={loading}>
             {loading ? <Loader2 size={14} className="spin" /> : <Swords size={14} />}
-            Generate Prep Brief
+            Quick Stats Brief
+          </button>
+          <button className="btn btn-primary btn-sm" onClick={() => runAiGameplan(false)} disabled={aiLoading}>
+            {aiLoading ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
+            {aiLoading ? 'Thinking...' : 'Generate AI Gameplan (Gemini)'}
           </button>
         </div>
       </div>
 
       <div style={{ padding: 20 }}>
-        {!brief ? (
-          <div style={{ textAlign: 'center', padding: '32px 16px', color: 'var(--ink-muted)' }}>
-            Select an opponent and/or judge above and click <strong>Generate Prep Brief</strong> to build a pre-round gameplan.
+        {aiError && <div className="alert alert-error">{aiError}</div>}
+
+        {aiContent && (
+          <div className="ai-panel" style={{ marginBottom: 18 }}>
+            <div className="ai-panel-header">
+              <div className="ai-panel-title">
+                <Sparkles size={15} /> Gemini AI Coach&apos;s Pre-Round Gameplan
+              </div>
+              <button className="btn btn-secondary btn-sm" onClick={() => runAiGameplan(true)} disabled={aiLoading}>
+                Regenerate
+              </button>
+            </div>
+            <div className="ai-panel-body">
+              <AiMarkdown content={aiContent} />
+              {aiMeta && (
+                <div className="sub-cell mono" style={{ marginTop: 10 }}>
+                  Powered by {aiMeta.model} {aiMeta.cached ? '· cached' : '· live'}
+                </div>
+              )}
+            </div>
           </div>
-        ) : (
+        )}
+
+        {!brief && !aiContent ? (
+          <div style={{ textAlign: 'center', padding: '32px 16px', color: 'var(--ink-muted)' }}>
+            Select an opponent and/or judge above and click <strong>Generate AI Gameplan (Gemini)</strong> for a tailored pre-round coaching card.
+          </div>
+        ) : brief ? (
           <div>
             <div className="section-title" style={{ marginTop: 0 }}>
-              Strategic Gameplan
+              Statistical Signals
             </div>
             <ul className="rec-list">
               {brief.recommendations.map((rec, idx) => (
@@ -176,7 +235,7 @@ export default function PrepBriefTab({ tournId, teams, judges }) {
               </>
             )}
           </div>
-        )}
+        ) : null}
       </div>
     </div>
   );

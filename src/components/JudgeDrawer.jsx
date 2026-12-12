@@ -1,8 +1,45 @@
-import React from 'react';
-import { X, ExternalLink, Scale, Layers } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, ExternalLink, Scale, Layers, Sparkles, Loader2, RefreshCw } from 'lucide-react';
+import AiMarkdown from './AiMarkdown.jsx';
 
-export default function JudgeDrawer({ judge, onClose }) {
+export default function JudgeDrawer({ judge, tournId, geminiApiKey, onNeedKey, onClose }) {
+  const [aiContent, setAiContent] = useState('');
+  const [aiMeta, setAiMeta] = useState(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
+
+  useEffect(() => {
+    setAiContent('');
+    setAiMeta(null);
+    setAiError('');
+  }, [judge?.judge_key]);
+
   if (!judge) return null;
+
+  async function runAiPlaybook(forceRefresh = false) {
+    setAiLoading(true);
+    setAiError('');
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (geminiApiKey) headers['x-gemini-api-key'] = geminiApiKey;
+      const res = await fetch(`/api/tournaments/${tournId}/ai/judge`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ judgeKey: judge.judge_key, forceRefresh }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        if ((data.error || '').toLowerCase().includes('api key')) onNeedKey?.();
+        throw new Error(data.error || 'Gemini AI request failed.');
+      }
+      setAiContent(data.content);
+      setAiMeta({ model: data.model, cached: data.cached });
+    } catch (err) {
+      setAiError(err.message);
+    } finally {
+      setAiLoading(false);
+    }
+  }
 
   return (
     <div className="overlay" onClick={onClose}>
@@ -32,6 +69,43 @@ export default function JudgeDrawer({ judge, onClose }) {
         </div>
 
         <div className="drawer-body">
+          {/* Gemini AI Judge Playbook Panel */}
+          <div className="ai-panel">
+            <div className="ai-panel-header">
+              <div className="ai-panel-title">
+                <Sparkles size={15} /> Gemini AI — Winning {judge.full_name}&apos;s Ballot
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {aiContent && (
+                  <button className="btn btn-secondary btn-sm" onClick={() => runAiPlaybook(true)} disabled={aiLoading}>
+                    <RefreshCw size={12} className={aiLoading ? 'spin' : ''} /> Regenerate
+                  </button>
+                )}
+                {!aiContent && (
+                  <button className="btn btn-primary btn-sm" onClick={() => runAiPlaybook(false)} disabled={aiLoading}>
+                    {aiLoading ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+                    {aiLoading ? 'Analyzing...' : 'Generate AI Playbook'}
+                  </button>
+                )}
+              </div>
+            </div>
+            {(aiError || aiContent) && (
+              <div className="ai-panel-body">
+                {aiError && <div className="alert alert-error" style={{ marginBottom: 0 }}>{aiError}</div>}
+                {aiContent && (
+                  <>
+                    <AiMarkdown content={aiContent} />
+                    {aiMeta && (
+                      <div className="sub-cell mono" style={{ marginTop: 10 }}>
+                        Powered by {aiMeta.model} {aiMeta.cached ? '· cached' : '· live'}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="drawer-stats">
             <div className="mini-stat">
               <div className="mini-stat-label">Rounds Judged</div>

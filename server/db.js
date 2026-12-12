@@ -120,6 +120,13 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_ballots_judge_person ON ballots(judge_person_id);
   CREATE INDEX IF NOT EXISTS idx_ballots_tourn ON ballots(tourn_id);
   CREATE INDEX IF NOT EXISTS idx_ballots_topic ON ballots(topic_label);
+
+  CREATE TABLE IF NOT EXISTS ai_cache (
+    cache_key TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
 `);
 
 export default db;

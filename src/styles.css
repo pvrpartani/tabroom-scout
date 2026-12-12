@@ -790,3 +790,89 @@ tbody tr.clickable:hover {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
+
+/* Gemini AI Panels */
+.ai-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  margin-bottom: 18px;
+  overflow: hidden;
+}
+
+.ai-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  background: var(--navy-soft);
+  border-bottom: 1px solid var(--border);
+}
+
+.ai-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--navy);
+  font-size: 14px;
+}
+
+.ai-panel-body {
+  padding: 18px 20px;
+}
+
+.ai-markdown {
+  font-size: 13.5px;
+  line-height: 1.62;
+  color: var(--ink);
+}
+
+.ai-h3, .ai-h4 {
+  margin: 16px 0 6px;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--navy);
+  letter-spacing: -0.01em;
+}
+
+.ai-markdown > .ai-h3:first-child,
+.ai-markdown > .ai-h4:first-child {
+  margin-top: 0;
+}
+
+.ai-p {
+  margin: 0 0 10px;
+}
+
+.ai-list {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+
+.ai-list li {
+  margin-bottom: 6px;
+}
+
+.ai-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--surface-subtle);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.ai-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.ai-dot-on { background: var(--aff); }
+.ai-dot-off { background: var(--warn); }
+

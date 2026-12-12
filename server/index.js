@@ -12,6 +12,14 @@ import {
   generatePrepBrief,
   buildMarkdownExport,
 } from './analytics.js';
+import {
+  resolveApiKey,
+  getAiStatus,
+  analyzeTournamentWithGemini,
+  analyzeTeamWithGemini,
+  analyzeJudgeWithGemini,
+  analyzePrepBriefWithGemini,
+} from './gemini.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -143,6 +151,91 @@ app.get('/api/discover', async (_req, res) => {
     res.json({ ok: true, items });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// --- Google Gemini AI Scouting Routes ---
+
+app.get('/api/ai/status', (req, res) => {
+  res.json({ ok: true, ...getAiStatus(req) });
+});
+
+app.post('/api/tournaments/:tournId/ai/overview', async (req, res) => {
+  try {
+    const tournId = Number(req.params.tournId);
+    const { eventId = null, eventFamily = null, forceRefresh = false } = req.body || {};
+    const report = getTournamentReport(tournId, { eventId, eventFamily });
+    if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
+
+    const apiKey = resolveApiKey(req);
+    const result = await analyzeTournamentWithGemini({ apiKey, report, forceRefresh: Boolean(forceRefresh) });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/tournaments/:tournId/ai/team', async (req, res) => {
+  try {
+    const tournId = Number(req.params.tournId);
+    const { teamKey, forceRefresh = false } = req.body || {};
+    const report = getTournamentReport(tournId);
+    if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
+    const team = report.teams.find((t) => t.team_key === teamKey);
+    if (!team) return res.status(404).json({ ok: false, error: 'Team not found in this tournament.' });
+
+    const apiKey = resolveApiKey(req);
+    const result = await analyzeTeamWithGemini({
+      apiKey,
+      tournament: report.tournament,
+      team,
+      dbBallotsCount: report.db_summary.ballots,
+      forceRefresh: Boolean(forceRefresh),
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/tournaments/:tournId/ai/judge', async (req, res) => {
+  try {
+    const tournId = Number(req.params.tournId);
+    const { judgeKey, forceRefresh = false } = req.body || {};
+    const report = getTournamentReport(tournId);
+    if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
+    const judge = report.judges.find((j) => j.judge_key === judgeKey);
+    if (!judge) return res.status(404).json({ ok: false, error: 'Judge not found in this tournament.' });
+
+    const apiKey = resolveApiKey(req);
+    const result = await analyzeJudgeWithGemini({
+      apiKey,
+      tournament: report.tournament,
+      judge,
+      dbBallotsCount: report.db_summary.ballots,
+      forceRefresh: Boolean(forceRefresh),
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/tournaments/:tournId/ai/prep-brief', async (req, res) => {
+  try {
+    const tournId = Number(req.params.tournId);
+    const { ourTeamKey, opponentTeamKey, judgeKey, forceRefresh = false } = req.body || {};
+    const brief = generatePrepBrief({ tournId, ourTeamKey, opponentTeamKey, judgeKey });
+    const apiKey = resolveApiKey(req);
+    const result = await analyzePrepBriefWithGemini({
+      apiKey,
+      brief,
+      dbBallotsCount: getDatabaseSummary().ballots,
+      forceRefresh: Boolean(forceRefresh),
+    });
+    res.json({ ok: true, brief, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
   }
 });
 

@@ -13,11 +13,14 @@ import {
   ExternalLink,
   Trash2,
   ArrowUpDown,
+  Sparkles,
 } from 'lucide-react';
 import TeamDrawer from './components/TeamDrawer.jsx';
 import JudgeDrawer from './components/JudgeDrawer.jsx';
 import PrepBriefTab from './components/PrepBriefTab.jsx';
 import BatchModal from './components/BatchModal.jsx';
+import AiMarkdown from './components/AiMarkdown.jsx';
+import AiKeyModal from './components/AiKeyModal.jsx';
 
 export default function App() {
   const [urlInput, setUrlInput] = useState('');
@@ -44,6 +47,62 @@ export default function App() {
   const [selectedJudge, setSelectedJudge] = useState(null);
   const [modalMode, setModalMode] = useState(null); // 'batch' | 'discover' | null
 
+  const [geminiApiKey, setGeminiApiKey] = useState(() => localStorage.getItem('tabroom_scout_gemini_key') || '');
+  const [aiStatus, setAiStatus] = useState({ configured: false, server_configured: false, model: 'gemini-2.5-flash' });
+  const [showAiModal, setShowAiModal] = useState(false);
+  const [aiOverview, setAiOverview] = useState('');
+  const [aiOverviewMeta, setAiOverviewMeta] = useState(null);
+  const [aiOverviewLoading, setAiOverviewLoading] = useState(false);
+  const [aiOverviewError, setAiOverviewError] = useState('');
+
+  async function loadAiStatus(keyOverride = geminiApiKey) {
+    try {
+      const headers = keyOverride ? { 'x-gemini-api-key': keyOverride } : {};
+      const res = await fetch('/api/ai/status', { headers });
+      const data = await res.json();
+      if (data.ok) setAiStatus(data);
+    } catch {
+      // ignore
+    }
+  }
+
+  function saveGeminiKey(nextKey) {
+    setGeminiApiKey(nextKey);
+    if (nextKey) localStorage.setItem('tabroom_scout_gemini_key', nextKey);
+    else localStorage.removeItem('tabroom_scout_gemini_key');
+    loadAiStatus(nextKey);
+  }
+
+  async function runAiOverview(forceRefresh = false) {
+    if (!selectedTournId) return;
+    setAiOverviewLoading(true);
+    setAiOverviewError('');
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (geminiApiKey) headers['x-gemini-api-key'] = geminiApiKey;
+      const res = await fetch(`/api/tournaments/${selectedTournId}/ai/overview`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          eventId: eventId ? Number(eventId) : null,
+          eventFamily: eventFamily !== 'ALL' ? eventFamily : null,
+          forceRefresh,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        if ((data.error || '').toLowerCase().includes('api key')) setShowAiModal(true);
+        throw new Error(data.error || 'Gemini AI analysis failed.');
+      }
+      setAiOverview(data.content);
+      setAiOverviewMeta({ model: data.model, cached: data.cached });
+    } catch (err) {
+      setAiOverviewError(err.message);
+    } finally {
+      setAiOverviewLoading(false);
+    }
+  }
+
   async function loadTournaments(selectId = null) {
     const res = await fetch('/api/tournaments');
     const data = await res.json();
@@ -60,6 +119,9 @@ export default function App() {
     if (!tid) return;
     setLoadingReport(true);
     setError('');
+    setAiOverview('');
+    setAiOverviewMeta(null);
+    setAiOverviewError('');
     try {
       const qs = new URLSearchParams();
       if (evId) qs.set('eventId', evId);
@@ -78,6 +140,7 @@ export default function App() {
 
   useEffect(() => {
     loadTournaments();
+    loadAiStatus();
   }, []);
 
   useEffect(() => {
@@ -220,6 +283,10 @@ export default function App() {
           </form>
 
           <div style={{ display: 'flex', gap: 8 }}>
+            <button id="gemini-settings-btn" className="btn btn-secondary" onClick={() => setShowAiModal(true)}>
+              <span className={`ai-dot ${aiStatus.configured ? 'ai-dot-on' : 'ai-dot-off'}`} />
+              <Sparkles size={14} /> {aiStatus.configured ? 'Gemini AI' : 'Set Gemini Key'}
+            </button>
             <button id="batch-crawl-btn" className="btn btn-secondary" onClick={() => setModalMode('batch')}>
               <Layers size={15} /> Batch Crawl
             </button>
@@ -409,6 +476,62 @@ export default function App() {
                   Across {report.events.length} debate event{report.events.length === 1 ? '' : 's'}
                 </div>
               </div>
+            </section>
+
+            {/* Gemini AI Executive Tournament Brief */}
+            <section className="ai-panel">
+              <div className="ai-panel-header">
+                <div className="ai-panel-title">
+                  <Sparkles size={16} />
+                  <span>Gemini AI Coach — Executive Tournament Scouting Brief</span>
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  {aiOverview && (
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => runAiOverview(true)}
+                      disabled={aiOverviewLoading}
+                    >
+                      <RefreshCw size={12} className={aiOverviewLoading ? 'spin' : ''} /> Regenerate
+                    </button>
+                  )}
+                  <button
+                    id="ai-overview-btn"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => runAiOverview(false)}
+                    disabled={aiOverviewLoading}
+                  >
+                    {aiOverviewLoading ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+                    {aiOverviewLoading
+                      ? 'Analyzing Field & Judges...'
+                      : aiOverview
+                      ? 'Refresh Brief'
+                      : 'Generate AI Scouting Brief'}
+                  </button>
+                </div>
+              </div>
+              {(aiOverviewError || aiOverview) && (
+                <div className="ai-panel-body">
+                  {aiOverviewError && (
+                    <div className="alert alert-error" style={{ marginBottom: 0 }}>
+                      <span>{aiOverviewError}</span>
+                      <button className="btn btn-secondary btn-sm" onClick={() => setShowAiModal(true)}>
+                        Configure Gemini Key
+                      </button>
+                    </div>
+                  )}
+                  {aiOverview && (
+                    <>
+                      <AiMarkdown content={aiOverview} />
+                      {aiOverviewMeta && (
+                        <div className="sub-cell mono" style={{ marginTop: 12 }}>
+                          Generated by Google {aiOverviewMeta.model} {aiOverviewMeta.cached ? '· cached in SQLite' : '· live analysis'}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </section>
 
             {/* Tabs & Filters */}
@@ -771,6 +894,8 @@ export default function App() {
                 tournId={report.tournament.tourn_id}
                 teams={report.teams}
                 judges={report.judges}
+                geminiApiKey={geminiApiKey}
+                onNeedKey={() => setShowAiModal(true)}
               />
             )}
           </>
@@ -778,8 +903,20 @@ export default function App() {
       </main>
 
       {/* Detail Drawers & Modals */}
-      <TeamDrawer team={selectedTeam} onClose={() => setSelectedTeam(null)} />
-      <JudgeDrawer judge={selectedJudge} onClose={() => setSelectedJudge(null)} />
+      <TeamDrawer
+        team={selectedTeam}
+        tournId={selectedTournId}
+        geminiApiKey={geminiApiKey}
+        onNeedKey={() => setShowAiModal(true)}
+        onClose={() => setSelectedTeam(null)}
+      />
+      <JudgeDrawer
+        judge={selectedJudge}
+        tournId={selectedTournId}
+        geminiApiKey={geminiApiKey}
+        onNeedKey={() => setShowAiModal(true)}
+        onClose={() => setSelectedJudge(null)}
+      />
       {modalMode && (
         <BatchModal
           mode={modalMode}
@@ -790,6 +927,14 @@ export default function App() {
               await loadReport(selectTid || selectedTournId, eventFamily, eventId);
             }
           }}
+        />
+      )}
+      {showAiModal && (
+        <AiKeyModal
+          apiKey={geminiApiKey}
+          aiStatus={aiStatus}
+          onSave={saveGeminiKey}
+          onClose={() => setShowAiModal(false)}
         />
       )}
     </div>
