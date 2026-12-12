@@ -138,18 +138,22 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
       const compRows = db.prepare(`
         SELECT team_key, COUNT(DISTINCT tourn_id) AS tourn_count
         FROM entries
-        WHERE dropped = 0 AND team_key IN (${placeholders})
+        WHERE dropped = 0 AND tourn_id != ? AND team_key IN (${placeholders})
         GROUP BY team_key
-      `).all(...chunk);
+      `).all(tournId, ...chunk);
       for (const cr of compRows) {
         entriesCountByTeam.set(cr.team_key, cr.tourn_count);
       }
     }
   }
 
+  const isUpcoming = (tournament.ballot_count || 0) === 0;
+
   // Analyze each team
   const teams = targetEntries.map((entry) => {
-    const history = ballotsByTeam.get(entry.team_key) || [];
+    const rawHistory = ballotsByTeam.get(entry.team_key) || [];
+    // When scouting an upcoming tournament, strictly use past tournaments' ballots
+    const history = isUpcoming ? rawHistory.filter((b) => b.tourn_id !== tournId) : rawHistory;
     // Deduplicate panel ballots into unique rounds for W-L record (majority vote wins the round)
     const roundMap = new Map();
     for (const b of history) {
@@ -261,19 +265,23 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
     }
 
     const totalRounds = wins + losses;
-    const tournamentsCount = Math.max(entriesCountByTeam.get(entry.team_key) || 1, distinctTourns.size);
+    const pastComps = Math.max(entriesCountByTeam.get(entry.team_key) || 0, distinctTourns.size);
+    const tournamentsCount = isUpcoming ? pastComps : Math.max(pastComps + 1, distinctTourns.size);
     const avgPoints = allPoints.length > 0 ? round1(allPoints.reduce((a, b) => a + b, 0) / allPoints.length) : null;
     const avgRank = allRanks.length > 0 ? round1(allRanks.reduce((a, b) => a + b, 0) / allRanks.length) : null;
 
-    const powerScore = computePowerScore({
-      wins,
-      losses,
-      tournamentsCount,
-      elimWins,
-      avgPoints,
-      avgRank,
-      eventFamily: entry.event_family,
-    });
+    const powerScore =
+      totalRounds > 0 || avgRank != null
+        ? computePowerScore({
+            wins,
+            losses,
+            tournamentsCount: Math.max(1, tournamentsCount),
+            elimWins,
+            avgPoints,
+            avgRank,
+            eventFamily: entry.event_family,
+          })
+        : null;
 
     return {
       entry_id: entry.entry_id,
@@ -302,7 +310,7 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
       avg_speaker_points: avgPoints,
       avg_rank: avgRank,
       power_score: powerScore,
-      tier: getTier(powerScore, totalRounds),
+      tier: getTier(powerScore ?? 0, totalRounds),
       topics: [...topicStats.values()],
       recent_rounds: recentRounds.slice(0, 30),
     };
@@ -310,7 +318,7 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
 
   // Sort teams by power score descending, then win rate, then total rounds, then name
   teams.sort((a, b) => {
-    if (b.power_score !== a.power_score) return b.power_score - a.power_score;
+    if ((b.power_score ?? -1) !== (a.power_score ?? -1)) return (b.power_score ?? -1) - (a.power_score ?? -1);
     if ((b.win_rate ?? -1) !== (a.win_rate ?? -1)) return (b.win_rate ?? -1) - (a.win_rate ?? -1);
     if (b.total_rounds !== a.total_rounds) return b.total_rounds - a.total_rounds;
     return a.entry_name.localeCompare(b.entry_name);

@@ -718,98 +718,122 @@ export default function App() {
 
             {/* TAB 1: TEAM RANKINGS */}
             {activeTab === 'teams' && (
-              <div className="card">
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th className="sortable" onClick={() => toggleTeamSort('rank')}>
-                          Rank <ArrowUpDown size={11} />
-                        </th>
-                        <th className="sortable" onClick={() => toggleTeamSort('entry_name')}>
-                          Team / School <ArrowUpDown size={11} />
-                        </th>
-                        <th>Event</th>
-                        <th className="sortable" onClick={() => toggleTeamSort('tournaments_count')}>
-                          Comps <ArrowUpDown size={11} />
-                        </th>
-                        <th className="sortable" onClick={() => toggleTeamSort('wins')}>
-                          W–L <ArrowUpDown size={11} />
-                        </th>
-                        <th className="sortable" onClick={() => toggleTeamSort('win_rate')}>
-                          Win % <ArrowUpDown size={11} />
-                        </th>
-                        <th>Aff / Neg</th>
-                        <th className="sortable" onClick={() => toggleTeamSort('avg_speaker_points')}>
-                          Avg Pts <ArrowUpDown size={11} />
-                        </th>
-                        <th className="sortable" onClick={() => toggleTeamSort('power_score')}>
-                          Power <ArrowUpDown size={11} />
-                        </th>
-                        <th>Tier</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredTeams.map((t) => (
-                        <tr key={t.entry_id} className="clickable" onClick={() => setSelectedTeam(t)}>
-                          <td className="mono" style={{ fontWeight: 600, color: 'var(--ink-muted)' }}>
-                            #{t.rank}
-                          </td>
-                          <td>
-                            <div className="primary-cell">{t.entry_name}</div>
-                            <div className="sub-cell">
-                              {t.school_name}
-                              {t.entry_code ? ` · ${t.entry_code}` : ''}
-                            </div>
-                          </td>
-                          <td>
-                            <span className="event-chip">{t.event_family}</span>
-                            <div className="sub-cell">{t.event_name}</div>
-                          </td>
-                          <td className="mono">{t.tournaments_count}</td>
-                          <td className="mono">
-                            {t.wins}–{t.losses}
-                            {t.elim_wins > 0 && <span className="sub-cell"> ({t.elim_wins}E)</span>}
-                          </td>
-                          <td className="mono" style={{ fontWeight: 600 }}>
-                            {t.win_rate != null ? `${t.win_rate}%` : '—'}
-                          </td>
-                          <td className="mono" style={{ fontSize: 12 }}>
-                            <span style={{ color: 'var(--aff)' }}>{t.aff_win_rate != null ? `${t.aff_win_rate}%` : '—'}</span>
-                            {' / '}
-                            <span style={{ color: 'var(--neg)' }}>{t.neg_win_rate != null ? `${t.neg_win_rate}%` : '—'}</span>
-                          </td>
-                          <td className="mono">
-                            {t.event_family === 'Congress' ? (t.avg_rank != null ? `Rk ${t.avg_rank}` : '—') : (t.avg_speaker_points ?? '—')}
-                          </td>
-                          <td>
-                            <div className="power-bar-wrap">
-                              <div className="power-bar-track">
-                                <div className="power-bar-fill" style={{ width: `${Math.min(100, t.power_score)}%` }} />
-                              </div>
-                              <span className="mono" style={{ fontSize: 12, fontWeight: 600, width: 34, textAlign: 'right' }}>
-                                {t.power_score}
-                              </span>
-                            </div>
-                          </td>
-                          <td>
-                            <span className={`badge badge-${t.tier === 'Unscouted' ? 'new' : t.tier.toLowerCase()}`}>
-                              {t.tier}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                      {filteredTeams.length === 0 && (
+              <>
+                {report.summary.scouted_entries === 0 && report.summary.total_entries > 0 && (
+                  <div className="alert alert-info" style={{ marginBottom: 14 }}>
+                    <span>
+                      <strong>Upcoming tournament — no past records loaded yet.</strong> All W–L, Past Comps, Win %, Aff/Neg, Avg Pts, and Power stats come from prior tournaments. Click{' '}
+                      <strong>Auto-Scout Past Records &amp; Cases</strong> to automatically pull this season&apos;s past circuit tournaments &amp; OpenCaselist cases.
+                    </span>
+                    <button className="btn btn-primary btn-sm" onClick={runAutoScout} disabled={autoScouting}>
+                      {autoScouting ? <Loader2 size={13} className="spin" /> : <Target size={13} />}
+                      {autoScouting ? 'Auto-Scouting...' : 'Auto-Scout Now'}
+                    </button>
+                  </div>
+                )}
+                <div className="card">
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
                         <tr>
-                          <td colSpan={10} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-muted)' }}>
-                            No debate entries match your current filter.
-                          </td>
+                          <th className="sortable" onClick={() => toggleTeamSort('rank')}>
+                            Rank <ArrowUpDown size={11} />
+                          </th>
+                          <th className="sortable" onClick={() => toggleTeamSort('entry_name')}>
+                            Team / School <ArrowUpDown size={11} />
+                          </th>
+                          <th>Event</th>
+                          <th className="sortable" onClick={() => toggleTeamSort('tournaments_count')}>
+                            Past Comps <ArrowUpDown size={11} />
+                          </th>
+                          <th className="sortable" onClick={() => toggleTeamSort('wins')}>
+                            Past W–L <ArrowUpDown size={11} />
+                          </th>
+                          <th className="sortable" onClick={() => toggleTeamSort('win_rate')}>
+                            Win % <ArrowUpDown size={11} />
+                          </th>
+                          <th>Aff / Neg</th>
+                          <th className="sortable" onClick={() => toggleTeamSort('avg_speaker_points')}>
+                            Avg Pts <ArrowUpDown size={11} />
+                          </th>
+                          <th className="sortable" onClick={() => toggleTeamSort('power_score')}>
+                            Power <ArrowUpDown size={11} />
+                          </th>
+                          <th>Tier</th>
                         </tr>
-                      )}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {filteredTeams.map((t) => (
+                          <tr key={t.entry_id} className="clickable" onClick={() => setSelectedTeam(t)}>
+                            <td className="mono" style={{ fontWeight: 600, color: 'var(--ink-muted)' }}>
+                              {t.total_rounds > 0 ? `#${t.rank}` : '—'}
+                            </td>
+                            <td>
+                              <div className="primary-cell">{t.entry_name}</div>
+                              <div className="sub-cell">
+                                {t.school_name}
+                                {t.entry_code ? ` · ${t.entry_code}` : ''}
+                              </div>
+                            </td>
+                            <td>
+                              <span className="event-chip">{t.event_family}</span>
+                              <div className="sub-cell">{t.event_name}</div>
+                            </td>
+                            <td className="mono">{t.tournaments_count > 0 ? t.tournaments_count : '—'}</td>
+                            <td className="mono">
+                              {t.total_rounds > 0 ? (
+                                <>
+                                  {t.wins}–{t.losses}
+                                  {t.elim_wins > 0 && <span className="sub-cell"> ({t.elim_wins}E)</span>}
+                                </>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="mono" style={{ fontWeight: 600 }}>
+                              {t.win_rate != null ? `${t.win_rate}%` : '—'}
+                            </td>
+                            <td className="mono" style={{ fontSize: 12 }}>
+                              <span style={{ color: 'var(--aff)' }}>{t.aff_win_rate != null ? `${t.aff_win_rate}%` : '—'}</span>
+                              {' / '}
+                              <span style={{ color: 'var(--neg)' }}>{t.neg_win_rate != null ? `${t.neg_win_rate}%` : '—'}</span>
+                            </td>
+                            <td className="mono">
+                              {t.event_family === 'Congress' ? (t.avg_rank != null ? `Rk ${t.avg_rank}` : '—') : (t.avg_speaker_points ?? '—')}
+                            </td>
+                            <td>
+                              {t.power_score != null ? (
+                                <div className="power-bar-wrap">
+                                  <div className="power-bar-track">
+                                    <div className="power-bar-fill" style={{ width: `${Math.min(100, t.power_score)}%` }} />
+                                  </div>
+                                  <span className="mono" style={{ fontSize: 12, fontWeight: 600, width: 34, textAlign: 'right' }}>
+                                    {t.power_score}
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="sub-cell mono">—</span>
+                              )}
+                            </td>
+                            <td>
+                              <span className={`badge badge-${t.tier === 'Unscouted' ? 'new' : t.tier.toLowerCase()}`}>
+                                {t.tier}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                        {filteredTeams.length === 0 && (
+                          <tr>
+                            <td colSpan={10} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-muted)' }}>
+                              No debate entries match your current filter.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
+              </>
             )}
 
             {/* TAB 2: JUDGE VERDICT ANALYTICS */}

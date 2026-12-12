@@ -317,17 +317,17 @@ export default function TeamDrawer({
           <div className="drawer-stats">
             <div className="mini-stat">
               <div className="mini-stat-label">Power Score</div>
-              <div className="mini-stat-val">{team.power_score}</div>
+              <div className="mini-stat-val">{team.power_score ?? '—'}</div>
             </div>
             <div className="mini-stat">
-              <div className="mini-stat-label">W–L Record</div>
+              <div className="mini-stat-label">Past W–L</div>
               <div className="mini-stat-val">
-                {team.wins}–{team.losses}
+                {team.total_rounds > 0 ? `${team.wins}–${team.losses}` : '—'}
               </div>
             </div>
             <div className="mini-stat">
-              <div className="mini-stat-label">Competitions</div>
-              <div className="mini-stat-val">{team.tournaments_count}</div>
+              <div className="mini-stat-label">Past Comps</div>
+              <div className="mini-stat-val">{team.tournaments_count > 0 ? team.tournaments_count : '—'}</div>
             </div>
             <div className="mini-stat">
               <div className="mini-stat-label">{team.event_family === 'Congress' ? 'Avg Rank' : 'Avg Speaks'}</div>
