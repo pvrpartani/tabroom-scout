@@ -80,7 +80,7 @@ export function listTournaments() {
   `).all();
 }
 
-export function getTournamentReport(tournId, { eventId = null, eventFamily = null } = {}) {
+export function getTournamentReport(tournId, { eventId = null, eventFamily = null, historyFormat = 'ALL' } = {}) {
   const tournament = db.prepare('SELECT * FROM tournaments WHERE tourn_id = ?').get(tournId);
   if (!tournament) return null;
 
@@ -113,10 +113,19 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
     tournMap.set(t.tourn_id, t);
   }
 
+  const activeHistoryFormat = historyFormat && historyFormat !== 'ALL' ? String(historyFormat) : null;
+
   // Build student_id -> all team_keys map across the DB so students who switch events (CX/PF <-> LD) or partners keep their full history
   const teamKeysByStudentId = new Map();
   const entryTournsByStudentId = new Map();
-  for (const row of db.prepare('SELECT tourn_id, team_key, student_ids_json FROM entries WHERE dropped = 0').all()) {
+  const entryFilterSql = activeHistoryFormat
+    ? 'SELECT tourn_id, team_key, student_ids_json FROM entries WHERE dropped = 0 AND event_family = ?'
+    : 'SELECT tourn_id, team_key, student_ids_json FROM entries WHERE dropped = 0';
+  const entryRows = activeHistoryFormat
+    ? db.prepare(entryFilterSql).all(activeHistoryFormat)
+    : db.prepare(entryFilterSql).all();
+
+  for (const row of entryRows) {
     let sids = [];
     try {
       sids = JSON.parse(row.student_ids_json || '[]');
@@ -136,7 +145,7 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
 
   // Collect all relevant team_keys (exact + individual student_id matches)
   const expandedKeySet = new Set();
-  const keysForEntry = new Map(); // entry_id -> { exactKey, fallbackKeys }
+  const keysForEntry = new Map(); // entry_id -> { sids, exactKey, allKeys }
   for (const e of targetEntries) {
     expandedKeySet.add(e.team_key);
     let sids = [];
@@ -169,22 +178,25 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
       const chunk = allLookupKeys.slice(i, i + chunkSize);
       const placeholders = chunk.map(() => '?').join(',');
 
-      const rows = db.prepare(`
-        SELECT * FROM ballots
-        WHERE team_key IN (${placeholders})
-        ORDER BY tourn_date DESC, id DESC
-      `).all(...chunk);
+      const ballotSql = activeHistoryFormat
+        ? `SELECT * FROM ballots WHERE event_family = ? AND team_key IN (${placeholders}) ORDER BY tourn_date DESC, id DESC`
+        : `SELECT * FROM ballots WHERE team_key IN (${placeholders}) ORDER BY tourn_date DESC, id DESC`;
+      const rows = activeHistoryFormat
+        ? db.prepare(ballotSql).all(activeHistoryFormat, ...chunk)
+        : db.prepare(ballotSql).all(...chunk);
+
       for (const r of rows) {
         if (!ballotsByTeam.has(r.team_key)) ballotsByTeam.set(r.team_key, []);
         ballotsByTeam.get(r.team_key).push(r);
       }
 
-      const compRows = db.prepare(`
-        SELECT team_key, COUNT(DISTINCT tourn_id) AS tourn_count
-        FROM entries
-        WHERE dropped = 0 AND tourn_id != ? AND team_key IN (${placeholders})
-        GROUP BY team_key
-      `).all(tournId, ...chunk);
+      const compSql = activeHistoryFormat
+        ? `SELECT team_key, COUNT(DISTINCT tourn_id) AS tourn_count FROM entries WHERE dropped = 0 AND tourn_id != ? AND event_family = ? AND team_key IN (${placeholders}) GROUP BY team_key`
+        : `SELECT team_key, COUNT(DISTINCT tourn_id) AS tourn_count FROM entries WHERE dropped = 0 AND tourn_id != ? AND team_key IN (${placeholders}) GROUP BY team_key`;
+      const compRows = activeHistoryFormat
+        ? db.prepare(compSql).all(tournId, activeHistoryFormat, ...chunk)
+        : db.prepare(compSql).all(tournId, ...chunk);
+
       for (const cr of compRows) {
         entriesCountByTeam.set(cr.team_key, cr.tourn_count);
       }
@@ -199,7 +211,7 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
     const exactBallots = ballotsByTeam.get(entry.team_key) || [];
     const exactFiltered = isUpcoming ? exactBallots.filter((b) => b.tourn_id !== tournId) : exactBallots;
 
-    // For solo entries (LD/Congress), ALWAYS include all past ballots for that student across any event/partnership.
+    // For solo entries (LD/Congress), ALWAYS include all past ballots for that student across any event/partnership (respecting activeHistoryFormat).
     // For 2-person teams (PF/CX), prefer exact partnership ballots, falling back to individual student history if new partnership.
     let history = exactFiltered;
     if (metaKeys.sids.length === 1 || exactFiltered.length === 0) {
@@ -371,6 +383,7 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
       avg_rank: avgRank,
       power_score: powerScore,
       tier: getTier(powerScore ?? 0, totalRounds),
+      past_formats: [...new Set(history.map((b) => b.event_family).filter(Boolean))],
       topics: [...topicStats.values()],
       recent_rounds: recentRounds.slice(0, 30),
     };
@@ -392,10 +405,10 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
     SELECT * FROM judges WHERE tourn_id = ? ORDER BY last_name ASC, first_name ASC
   `).all(tournId);
 
-  // Pull all ballots across the DB for matching judges (match by judge_person_id OR normalized judge_name)
-  const allBallots = db.prepare(`
-    SELECT * FROM ballots ORDER BY tourn_date DESC, id DESC
-  `).all();
+  // Pull ballots across the DB for matching judges (respecting activeHistoryFormat if set)
+  const allBallots = activeHistoryFormat
+    ? db.prepare('SELECT * FROM ballots WHERE event_family = ? ORDER BY tourn_date DESC, id DESC').all(activeHistoryFormat)
+    : db.prepare('SELECT * FROM ballots ORDER BY tourn_date DESC, id DESC').all();
 
   const ballotsByPersonId = new Map();
   const ballotsByNormName = new Map();
@@ -615,8 +628,10 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
     .sort((a, b) => b.avg_power - a.avg_power || b.entries - a.entries)
     .slice(0, 12);
 
-  // Topic side-bias stats scoped to this tournament's active event family(ies)
-  const activeFamilies = [...new Set(teams.map((t) => t.event_family).filter(Boolean))];
+  // Topic side-bias stats scoped to activeHistoryFormat or this tournament's event family(ies)
+  const activeFamilies = activeHistoryFormat
+    ? [activeHistoryFormat]
+    : [...new Set(teams.map((t) => t.event_family).filter(Boolean))];
   const famClause = activeFamilies.length > 0 ? `AND event_family IN (${activeFamilies.map(() => '?').join(',')})` : '';
   const topicBreakdown = db.prepare(`
     SELECT
@@ -649,6 +664,7 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
   return {
     tournament,
     events: debateEvents,
+    active_history_format: activeHistoryFormat || 'ALL',
     summary: {
       total_entries: teams.length,
       scouted_entries: scoutedTeams.length,

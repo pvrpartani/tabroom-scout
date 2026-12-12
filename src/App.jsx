@@ -42,6 +42,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('teams');
   const [eventFamily, setEventFamily] = useState('ALL');
   const [eventId, setEventId] = useState('');
+  const [historyFormat, setHistoryFormat] = useState('ALL');
   const [search, setSearch] = useState('');
 
   const [teamSort, setTeamSort] = useState({ key: 'power_score', dir: 'desc' });
@@ -159,6 +160,7 @@ export default function App() {
         body: JSON.stringify({
           eventId: eventId ? Number(eventId) : null,
           eventFamily: eventFamily !== 'ALL' ? eventFamily : null,
+          historyFormat,
           forceRefresh,
         }),
       });
@@ -188,7 +190,7 @@ export default function App() {
     }
   }
 
-  async function loadReport(tid, fam = eventFamily, evId = eventId) {
+  async function loadReport(tid, fam = eventFamily, evId = eventId, histFmt = historyFormat) {
     if (!tid) return;
     setLoadingReport(true);
     setError('');
@@ -199,6 +201,7 @@ export default function App() {
       const qs = new URLSearchParams();
       if (evId) qs.set('eventId', evId);
       else if (fam && fam !== 'ALL') qs.set('eventFamily', fam);
+      if (histFmt && histFmt !== 'ALL') qs.set('historyFormat', histFmt);
       const res = await fetch(`/api/tournaments/${tid}/report?${qs.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to load report');
@@ -219,11 +222,11 @@ export default function App() {
 
   useEffect(() => {
     if (selectedTournId) {
-      loadReport(selectedTournId, eventFamily, eventId);
+      loadReport(selectedTournId, eventFamily, eventId, historyFormat);
     } else {
       setReport(null);
     }
-  }, [selectedTournId, eventFamily, eventId]);
+  }, [selectedTournId, eventFamily, eventId, historyFormat]);
 
   async function handleIngest(e, overrideUrl = null, forceRefresh = false) {
     if (e) e.preventDefault();
@@ -677,6 +680,22 @@ export default function App() {
                   />
                 )}
 
+                <select
+                  id="history-format-select"
+                  className="select-input"
+                  value={historyFormat}
+                  onChange={(e) => setHistoryFormat(e.target.value)}
+                  title="Filter past W-L, judge verdicts, and analytics by debate type"
+                >
+                  <option value="ALL">Past History: All Formats</option>
+                  <option value="LD">Past History: LD Only</option>
+                  <option value="PF">Past History: PF Only</option>
+                  <option value="CX">Past History: Policy (CX) Only</option>
+                  <option value="Congress">Past History: Congress Only</option>
+                  <option value="WSD">Past History: World Schools Only</option>
+                  <option value="Parli">Past History: Parli Only</option>
+                </select>
+
                 {eventFamilies.length > 1 && (
                   <select
                     className="select-input"
@@ -686,10 +705,10 @@ export default function App() {
                       setEventId('');
                     }}
                   >
-                    <option value="ALL">All Debate Formats</option>
+                    <option value="ALL">Entries: All Formats</option>
                     {eventFamilies.map((f) => (
                       <option key={f} value={f}>
-                        {f}
+                        Entries: {f}
                       </option>
                     ))}
                   </select>
@@ -781,6 +800,9 @@ export default function App() {
                                 <>
                                   {t.wins}–{t.losses}
                                   {t.elim_wins > 0 && <span className="sub-cell"> ({t.elim_wins}E)</span>}
+                                  {t.past_formats?.some((f) => f !== t.event_family) && (
+                                    <div className="sub-cell">{t.past_formats.join(' + ')}</div>
+                                  )}
                                 </>
                               ) : (
                                 '—'

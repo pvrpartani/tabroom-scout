@@ -125,8 +125,9 @@ app.get('/api/tournaments/:tournId/report', (req, res) => {
   const tournId = Number(req.params.tournId);
   const eventId = req.query.eventId ? Number(req.query.eventId) : null;
   const eventFamily = req.query.eventFamily ? String(req.query.eventFamily) : null;
+  const historyFormat = req.query.historyFormat ? String(req.query.historyFormat) : 'ALL';
 
-  const report = getTournamentReport(tournId, { eventId, eventFamily });
+  const report = getTournamentReport(tournId, { eventId, eventFamily, historyFormat });
   if (!report) {
     return res.status(404).json({ ok: false, error: `Tournament #${tournId} has not been ingested yet.` });
   }
@@ -148,7 +149,8 @@ app.get('/api/tournaments/:tournId/export', (req, res) => {
   const tournId = Number(req.params.tournId);
   const eventId = req.query.eventId ? Number(req.query.eventId) : null;
   const eventFamily = req.query.eventFamily ? String(req.query.eventFamily) : null;
-  const report = getTournamentReport(tournId, { eventId, eventFamily });
+  const historyFormat = req.query.historyFormat ? String(req.query.historyFormat) : 'ALL';
+  const report = getTournamentReport(tournId, { eventId, eventFamily, historyFormat });
   if (!report) {
     return res.status(404).send('Tournament not found');
   }
@@ -176,12 +178,13 @@ app.get('/api/ai/status', (req, res) => {
 app.post('/api/tournaments/:tournId/ai/overview', async (req, res) => {
   try {
     const tournId = Number(req.params.tournId);
-    const { eventId = null, eventFamily = null, forceRefresh = false } = req.body || {};
-    const report = getTournamentReport(tournId, { eventId, eventFamily });
+    const { eventId = null, eventFamily = null, historyFormat = 'ALL', forceRefresh = false } = req.body || {};
+    const report = getTournamentReport(tournId, { eventId, eventFamily, historyFormat });
     if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
 
     const selectedEv = eventId ? report.events.find((e) => e.event_id === Number(eventId)) : null;
-    const filterLabel = selectedEv ? selectedEv.name : eventFamily && eventFamily !== 'ALL' ? `${eventFamily} Debate` : 'All Debate Events';
+    const baseScope = selectedEv ? selectedEv.name : eventFamily && eventFamily !== 'ALL' ? `${eventFamily} Debate` : 'All Debate Events';
+    const filterLabel = historyFormat && historyFormat !== 'ALL' ? `${baseScope} (Past History: ${historyFormat} Only)` : `${baseScope} (Past History: All Formats)`;
 
     const scopedEvents = selectedEv
       ? [selectedEv]
