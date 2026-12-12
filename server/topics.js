@@ -48,9 +48,9 @@ const PF_TOPICS = [
   { from: '2026-03-01', to: '2026-04-30', label: 'PF Mar/Apr 2026', resolution: 'Resolved: The United States federal government should ban the use of autonomous weapons systems.' },
   { from: '2026-05-01', to: '2026-07-31', label: 'PF Nationals 2026', resolution: 'NSDA 2026 National Tournament Public Forum Topic' },
   // 2026-2027
-  { from: '2026-08-01', to: '2026-10-31', label: 'PF Sep/Oct 2026', resolution: 'NSDA Sep/Oct 2026 Public Forum Resolution' },
-  { from: '2026-11-01', to: '2026-12-31', label: 'PF Nov/Dec 2026', resolution: 'NSDA Nov/Dec 2026 Public Forum Resolution' },
-  { from: '2027-01-01', to: '2027-02-28', label: 'PF Jan/Feb 2027', resolution: 'NSDA Jan/Feb 2027 Public Forum Resolution' },
+  { from: '2026-08-01', to: '2026-10-31', label: 'PF Sep/Oct 2026', resolution: 'Resolved: The United States federal government should enact a moratorium on hyperscale data center construction.' },
+  { from: '2026-11-01', to: '2026-12-31', label: 'PF Nov/Dec 2026', resolution: 'Resolved: European members of the North Atlantic Treaty Organization should ratify the Treaty on the Prohibition of Nuclear Weapons.' },
+  { from: '2027-01-01', to: '2027-01-31', label: 'PF Jan 2027', resolution: 'Resolved: In the United States, the benefits of big box retailers outweigh the harms.' },
 ];
 
 const LD_TOPICS = [
@@ -73,16 +73,16 @@ const LD_TOPICS = [
   { from: '2026-03-01', to: '2026-04-30', label: 'LD Mar/Apr 2026', resolution: 'Resolved: The United States ought to guarantee universal basic income.' },
   { from: '2026-05-01', to: '2026-07-31', label: 'LD Nationals 2026', resolution: 'NSDA 2026 National Tournament Lincoln-Douglas Topic' },
   // 2026-2027
-  { from: '2026-08-01', to: '2026-10-31', label: 'LD Sep/Oct 2026', resolution: 'NSDA Sep/Oct 2026 Lincoln-Douglas Resolution' },
-  { from: '2026-11-01', to: '2026-12-31', label: 'LD Nov/Dec 2026', resolution: 'NSDA Nov/Dec 2026 Lincoln-Douglas Resolution' },
-  { from: '2027-01-01', to: '2027-02-28', label: 'LD Jan/Feb 2027', resolution: 'NSDA Jan/Feb 2027 Lincoln-Douglas Resolution' },
+  { from: '2026-08-01', to: '2026-10-31', label: 'LD Sep/Oct 2026', resolution: 'Resolved: Outer space colonization is a moral imperative.' },
+  { from: '2026-11-01', to: '2026-12-31', label: 'LD Nov/Dec 2026', resolution: 'Resolved: De-extinction is unethical.' },
+  { from: '2027-01-01', to: '2027-02-28', label: 'LD Jan/Feb 2027', resolution: 'Resolved: The use of artificial intelligence for offensive military operations is immoral.' },
 ];
 
 const CX_TOPICS = [
   { from: '2023-08-01', to: '2024-07-31', label: 'Policy 2023–24 (Fiscal Redistribution)', resolution: 'Resolved: The United States federal government should substantially increase fiscal redistribution in the United States by adopting a federal jobs guarantee, expanding Social Security, and/or providing a basic income.' },
   { from: '2024-08-01', to: '2025-07-31', label: 'Policy 2024–25 (Intellectual Property)', resolution: 'Resolved: The United States federal government should significantly strengthen its protection of domestic intellectual property rights in copyrights, patents, and/or trademarks.' },
   { from: '2025-08-01', to: '2026-07-31', label: 'Policy 2025–26 (The Arctic)', resolution: 'Resolved: The United States federal government should significantly increase its exploration and/or development of the Arctic.' },
-  { from: '2026-08-01', to: '2027-07-31', label: 'Policy 2026–27 Season', resolution: 'NFHS/NSDA 2026–2027 High School Policy Debate Resolution' },
+  { from: '2026-08-01', to: '2027-07-31', label: 'Policy 2026–27 (National Health Insurance)', resolution: 'Resolved: The United States federal government should establish national health insurance in the United States.' },
 ];
 
 export function resolveDebateTopic(eventFamily, dateStr, eventName = '') {
