@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "High school debate tournament scouting, team rankings, judge verdict analytics, and topic intelligence powered by Tabroom.com",
   "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "concurrently -k -n api,web -c blue,green \"npm run dev:server\" \"npm run dev:web\"",
     "dev:server": "node --watch server/index.js",
