@@ -14,6 +14,7 @@ import {
 } from './analytics.js';
 import {
   resolveApiKey,
+  resolveModel,
   getAiStatus,
   analyzeTournamentWithGemini,
   analyzeTeamWithGemini,
@@ -168,7 +169,8 @@ app.post('/api/tournaments/:tournId/ai/overview', async (req, res) => {
     if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
 
     const apiKey = resolveApiKey(req);
-    const result = await analyzeTournamentWithGemini({ apiKey, report, forceRefresh: Boolean(forceRefresh) });
+    const model = resolveModel(req);
+    const result = await analyzeTournamentWithGemini({ apiKey, model, report, forceRefresh: Boolean(forceRefresh) });
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -185,8 +187,10 @@ app.post('/api/tournaments/:tournId/ai/team', async (req, res) => {
     if (!team) return res.status(404).json({ ok: false, error: 'Team not found in this tournament.' });
 
     const apiKey = resolveApiKey(req);
+    const model = resolveModel(req);
     const result = await analyzeTeamWithGemini({
       apiKey,
+      model,
       tournament: report.tournament,
       team,
       dbBallotsCount: report.db_summary.ballots,
@@ -208,8 +212,10 @@ app.post('/api/tournaments/:tournId/ai/judge', async (req, res) => {
     if (!judge) return res.status(404).json({ ok: false, error: 'Judge not found in this tournament.' });
 
     const apiKey = resolveApiKey(req);
+    const model = resolveModel(req);
     const result = await analyzeJudgeWithGemini({
       apiKey,
+      model,
       tournament: report.tournament,
       judge,
       dbBallotsCount: report.db_summary.ballots,
@@ -227,8 +233,10 @@ app.post('/api/tournaments/:tournId/ai/prep-brief', async (req, res) => {
     const { ourTeamKey, opponentTeamKey, judgeKey, forceRefresh = false } = req.body || {};
     const brief = generatePrepBrief({ tournId, ourTeamKey, opponentTeamKey, judgeKey });
     const apiKey = resolveApiKey(req);
+    const model = resolveModel(req);
     const result = await analyzePrepBriefWithGemini({
       apiKey,
+      model,
       brief,
       dbBallotsCount: getDatabaseSummary().ballots,
       forceRefresh: Boolean(forceRefresh),

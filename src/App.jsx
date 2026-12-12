@@ -48,16 +48,19 @@ export default function App() {
   const [modalMode, setModalMode] = useState(null); // 'batch' | 'discover' | null
 
   const [geminiApiKey, setGeminiApiKey] = useState(() => localStorage.getItem('tabroom_scout_gemini_key') || '');
-  const [aiStatus, setAiStatus] = useState({ configured: false, server_configured: false, model: 'gemini-2.5-flash' });
+  const [geminiModel, setGeminiModel] = useState(() => localStorage.getItem('tabroom_scout_gemini_model') || 'gemini-3.8-flash');
+  const [aiStatus, setAiStatus] = useState({ configured: false, server_configured: false, model: 'gemini-3.8-flash', default_model: 'gemini-3.8-flash', available_models: [] });
   const [showAiModal, setShowAiModal] = useState(false);
   const [aiOverview, setAiOverview] = useState('');
   const [aiOverviewMeta, setAiOverviewMeta] = useState(null);
   const [aiOverviewLoading, setAiOverviewLoading] = useState(false);
   const [aiOverviewError, setAiOverviewError] = useState('');
 
-  async function loadAiStatus(keyOverride = geminiApiKey) {
+  async function loadAiStatus(keyOverride = geminiApiKey, modelOverride = geminiModel) {
     try {
-      const headers = keyOverride ? { 'x-gemini-api-key': keyOverride } : {};
+      const headers = {};
+      if (keyOverride) headers['x-gemini-api-key'] = keyOverride;
+      if (modelOverride) headers['x-gemini-model'] = modelOverride;
       const res = await fetch('/api/ai/status', { headers });
       const data = await res.json();
       if (data.ok) setAiStatus(data);
@@ -66,11 +69,15 @@ export default function App() {
     }
   }
 
-  function saveGeminiKey(nextKey) {
+  function saveGeminiSettings(nextKey, nextModel) {
     setGeminiApiKey(nextKey);
     if (nextKey) localStorage.setItem('tabroom_scout_gemini_key', nextKey);
     else localStorage.removeItem('tabroom_scout_gemini_key');
-    loadAiStatus(nextKey);
+    if (nextModel) {
+      setGeminiModel(nextModel);
+      localStorage.setItem('tabroom_scout_gemini_model', nextModel);
+    }
+    loadAiStatus(nextKey, nextModel || geminiModel);
   }
 
   async function runAiOverview(forceRefresh = false) {
@@ -80,6 +87,7 @@ export default function App() {
     try {
       const headers = { 'Content-Type': 'application/json' };
       if (geminiApiKey) headers['x-gemini-api-key'] = geminiApiKey;
+      if (geminiModel) headers['x-gemini-model'] = geminiModel;
       const res = await fetch(`/api/tournaments/${selectedTournId}/ai/overview`, {
         method: 'POST',
         headers,
@@ -895,6 +903,7 @@ export default function App() {
                 teams={report.teams}
                 judges={report.judges}
                 geminiApiKey={geminiApiKey}
+                geminiModel={geminiModel}
                 onNeedKey={() => setShowAiModal(true)}
               />
             )}
@@ -907,6 +916,7 @@ export default function App() {
         team={selectedTeam}
         tournId={selectedTournId}
         geminiApiKey={geminiApiKey}
+        geminiModel={geminiModel}
         onNeedKey={() => setShowAiModal(true)}
         onClose={() => setSelectedTeam(null)}
       />
@@ -914,6 +924,7 @@ export default function App() {
         judge={selectedJudge}
         tournId={selectedTournId}
         geminiApiKey={geminiApiKey}
+        geminiModel={geminiModel}
         onNeedKey={() => setShowAiModal(true)}
         onClose={() => setSelectedJudge(null)}
       />
@@ -932,8 +943,9 @@ export default function App() {
       {showAiModal && (
         <AiKeyModal
           apiKey={geminiApiKey}
+          model={geminiModel}
           aiStatus={aiStatus}
-          onSave={saveGeminiKey}
+          onSave={saveGeminiSettings}
           onClose={() => setShowAiModal(false)}
         />
       )}

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, ExternalLink, Scale, Layers, Sparkles, Loader2, RefreshCw } from 'lucide-react';
 import AiMarkdown from './AiMarkdown.jsx';
 
-export default function JudgeDrawer({ judge, tournId, geminiApiKey, onNeedKey, onClose }) {
+export default function JudgeDrawer({ judge, tournId, geminiApiKey, geminiModel, onNeedKey, onClose }) {
   const [aiContent, setAiContent] = useState('');
   const [aiMeta, setAiMeta] = useState(null);
   const [aiLoading, setAiLoading] = useState(false);
@@ -22,6 +22,7 @@ export default function JudgeDrawer({ judge, tournId, geminiApiKey, onNeedKey, o
     try {
       const headers = { 'Content-Type': 'application/json' };
       if (geminiApiKey) headers['x-gemini-api-key'] = geminiApiKey;
+      if (geminiModel) headers['x-gemini-model'] = geminiModel;
       const res = await fetch(`/api/tournaments/${tournId}/ai/judge`, {
         method: 'POST',
         headers,

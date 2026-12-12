@@ -1,14 +1,35 @@
 import db from './db.js';
 
-const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+export const AVAILABLE_MODELS = [
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Recommended · Free Tier)', tier: 'free' },
+  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Fast · Free Tier)', tier: 'free' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Fastest · Free Tier)', tier: 'free' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Frontier Fast · Paid)', tier: 'paid' },
+  { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Deep Frontier Reasoning · Paid)', tier: 'paid' },
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Strongest Reasoning · Paid)', tier: 'paid' },
+];
+
+const DEFAULT_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.8-flash').trim();
 
 export function resolveApiKey(req) {
   const headerKey = req?.headers?.['x-gemini-api-key'];
   const bodyKey = req?.body?.apiKey;
-  const key = (typeof headerKey === 'string' && headerKey.trim()) ||
+  const key =
+    (typeof headerKey === 'string' && headerKey.trim()) ||
     (typeof bodyKey === 'string' && bodyKey.trim()) ||
     (process.env.GEMINI_API_KEY || '').trim();
   return key || null;
+}
+
+export function resolveModel(req) {
+  const headerModel = req?.headers?.['x-gemini-model'];
+  const bodyModel = req?.body?.model;
+  const candidate =
+    (typeof headerModel === 'string' && headerModel.trim()) ||
+    (typeof bodyModel === 'string' && bodyModel.trim()) ||
+    DEFAULT_MODEL;
+  // Allow only safe model ID characters
+  return /^[a-zA-Z0-9._-]+$/.test(candidate) ? candidate : DEFAULT_MODEL;
 }
 
 export function getAiStatus(req) {
@@ -17,29 +38,35 @@ export function getAiStatus(req) {
   return {
     configured: requestConfigured,
     server_configured: serverConfigured,
-    model: DEFAULT_MODEL,
+    model: resolveModel(req),
+    default_model: DEFAULT_MODEL,
+    available_models: AVAILABLE_MODELS,
   };
 }
 
 /**
  * Call Google Gemini REST API (generativelanguage.googleapis.com) with SQLite caching
  */
-async function callGemini({ apiKey, cacheKey, systemInstruction, prompt, forceRefresh = false }) {
+async function callGemini({ apiKey, model = DEFAULT_MODEL, cacheKey, systemInstruction, prompt, forceRefresh = false }) {
   if (!apiKey) {
     throw new Error(
-      'Google Gemini API key not configured. Set GEMINI_API_KEY in Render Environment Variables or click "Gemini AI Key" in the top bar to add your key.'
+      'Google Gemini API key not configured. Set GEMINI_API_KEY in Render Environment Variables or click "Set Gemini Key" in the top bar.'
     );
   }
 
-  if (cacheKey && !forceRefresh) {
-    const cached = db.prepare('SELECT * FROM ai_cache WHERE cache_key = ?').get(cacheKey);
+  const fullCacheKey = cacheKey ? `${model}::${cacheKey}` : null;
+
+  if (fullCacheKey && !forceRefresh) {
+    const cached = db.prepare('SELECT * FROM ai_cache WHERE cache_key = ?').get(fullCacheKey);
     if (cached) {
       return { content: cached.content, model: cached.model, cached: true, created_at: cached.created_at };
     }
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(DEFAULT_MODEL)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
+  // Note: Gemini 3.6+ and Gemini 4 models use native reasoning and ignore custom temperature values;
+  // allocate generous maxOutputTokens to accommodate reasoning + structured markdown output.
   const payload = {
     system_instruction: {
       parts: [{ text: systemInstruction }],
@@ -51,14 +78,16 @@ async function callGemini({ apiKey, cacheKey, systemInstruction, prompt, forceRe
       },
     ],
     generationConfig: {
-      temperature: 0.4,
-      maxOutputTokens: 1600,
+      maxOutputTokens: 4096,
     },
   };
 
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
     body: JSON.stringify(payload),
   });
 
@@ -70,24 +99,25 @@ async function callGemini({ apiKey, cacheKey, systemInstruction, prompt, forceRe
 
   const text =
     data?.candidates?.[0]?.content?.parts
+      ?.filter((p) => !p.thought)
       ?.map((p) => p.text || '')
       .join('')
       .trim() || '';
 
   if (!text) {
-    throw new Error('Gemini returned an empty response. Please try again.');
+    throw new Error('Gemini returned an empty response. Please try again or switch models in Gemini AI settings.');
   }
 
   const now = new Date().toISOString();
-  if (cacheKey) {
+  if (fullCacheKey) {
     db.prepare(`
       INSERT INTO ai_cache (cache_key, model, content, created_at)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(cache_key) DO UPDATE SET model = excluded.model, content = excluded.content, created_at = excluded.created_at
-    `).run(cacheKey, DEFAULT_MODEL, text, now);
+    `).run(fullCacheKey, model, text, now);
   }
 
-  return { content: text, model: DEFAULT_MODEL, cached: false, created_at: now };
+  return { content: text, model, cached: false, created_at: now };
 }
 
 const DEBATE_COACH_SYSTEM = `You are an elite national-circuit high school debate head coach and scouting analyst (expert in Public Forum, Lincoln-Douglas, Policy/CX, Congress, World Schools, and Parliamentary debate).
@@ -97,7 +127,7 @@ Rules:
 - Never invent statistics or rounds that are not in the data. If historical ballot data is sparse or 0 (e.g., an upcoming tournament without past circuit tournaments crawled yet), explicitly state what is known from the entry/judge pool and recommend which past circuit tournaments to crawl next.
 - Write cleanly in Markdown with crisp headings and bullet points. Keep every insight practical and specific—no generic debate platitudes.`;
 
-export async function analyzeTournamentWithGemini({ apiKey, report, forceRefresh = false }) {
+export async function analyzeTournamentWithGemini({ apiKey, model, report, forceRefresh = false }) {
   const { tournament, summary, teams, judges, top_schools, topic_breakdown, db_summary } = report;
 
   const compactTeams = teams.slice(0, 25).map((t) => ({
@@ -150,10 +180,10 @@ Evaluate the active resolution(s) and side-bias stats to recommend coin-flip/sid
 ### 4. Top 5 Pre-Tournament Prep Priorities
 Give 5 concrete, high-leverage actions for the team before Round 1.`;
 
-  return callGemini({ apiKey, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
+  return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
 }
 
-export async function analyzeTeamWithGemini({ apiKey, tournament, team, dbBallotsCount, forceRefresh = false }) {
+export async function analyzeTeamWithGemini({ apiKey, model, tournament, team, dbBallotsCount, forceRefresh = false }) {
   const cacheKey = `team:${tournament.tourn_id}:${team.team_key}:${dbBallotsCount}`;
 
   const prompt = `Produce a tactical "How to Beat This Team" scouting report for an upcoming round at ${tournament.name}.
@@ -185,10 +215,10 @@ Provide these concise sections:
 ### Side-Choice & Round Strategy
 ### Key Questions to Prep Against Them`;
 
-  return callGemini({ apiKey, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
+  return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
 }
 
-export async function analyzeJudgeWithGemini({ apiKey, tournament, judge, dbBallotsCount, forceRefresh = false }) {
+export async function analyzeJudgeWithGemini({ apiKey, model, tournament, judge, dbBallotsCount, forceRefresh = false }) {
   const cacheKey = `judge:${tournament.tourn_id}:${judge.judge_key}:${dbBallotsCount}`;
 
   const prompt = `Produce a tactical "How to Win This Judge's Ballot" persuasion playbook for ${tournament.name}.
@@ -220,10 +250,10 @@ Provide these concise sections:
 ### Panel & Squirrel Risk Assessment
 ### Tactical Do's & Don'ts to Win Their Ballot & Speaker Points`;
 
-  return callGemini({ apiKey, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
+  return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
 }
 
-export async function analyzePrepBriefWithGemini({ apiKey, brief, dbBallotsCount, forceRefresh = false }) {
+export async function analyzePrepBriefWithGemini({ apiKey, model, brief, dbBallotsCount, forceRefresh = false }) {
   const cacheKey = `prep:${brief.tournament.tourn_id}:${brief.our_team?.team_key || 'none'}:${brief.opponent?.team_key || 'none'}:${brief.judge?.judge_key || 'none'}:${dbBallotsCount}`;
 
   const prompt = `Build a round-ready Coach's Pre-Round Gameplan for ${brief.tournament.name}.
@@ -273,5 +303,5 @@ Provide a sharp, ready-to-read pre-round card with:
 ### 3. Attacking This Opponent's Weaknesses
 ### 4. Pitfalls to Avoid in Rebuttals`;
 
-  return callGemini({ apiKey, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
+  return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
 }
