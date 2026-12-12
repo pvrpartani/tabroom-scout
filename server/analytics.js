@@ -547,7 +547,9 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
     .sort((a, b) => b.avg_power - a.avg_power || b.entries - a.entries)
     .slice(0, 12);
 
-  // Global topic side-bias stats across all ingested ballots
+  // Topic side-bias stats scoped to this tournament's active event family(ies)
+  const activeFamilies = [...new Set(teams.map((t) => t.event_family).filter(Boolean))];
+  const famClause = activeFamilies.length > 0 ? `AND event_family IN (${activeFamilies.map(() => '?').join(',')})` : '';
   const topicBreakdown = db.prepare(`
     SELECT
       topic_label,
@@ -558,11 +560,11 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
       SUM(CASE WHEN side = 2 AND won = 1 THEN 1 ELSE 0 END) AS neg_wins,
       AVG(speaker_points) AS avg_points
     FROM ballots
-    WHERE topic_label IS NOT NULL AND won IS NOT NULL
+    WHERE topic_label IS NOT NULL AND won IS NOT NULL ${famClause}
     GROUP BY topic_label, event_family
     ORDER BY ballot_count DESC
     LIMIT 20
-  `).all().map((row) => {
+  `).all(...activeFamilies).map((row) => {
     const total = (row.aff_wins || 0) + (row.neg_wins || 0);
     return {
       ...row,

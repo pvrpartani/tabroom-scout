@@ -290,6 +290,7 @@ export async function fetchTeamCasesFromOpenCaselist({
 
   const formattedRounds = (rounds || []).map((r) => ({
     round_id: r.round_id || r.id,
+    tourn_id: r.tourn_id && /^\d+$/.test(String(r.tourn_id)) ? Number(r.tourn_id) : null,
     tournament: r.tournament || '',
     side: r.side || '',
     round: r.round || '',
@@ -367,7 +368,16 @@ export function getCachedCasesForTeams(teamKeys = []) {
  */
 export async function bulkFetchTournamentCases({ token, tournament, teams, limit = 20, forceRefresh = false }) {
   const eligible = (teams || []).filter((t) => ['LD', 'PF', 'CX'].includes(t.event_family)).slice(0, Math.min(limit, 30));
-  const summary = { scanned: 0, matched: 0, cached_hits: 0, total_rounds: 0, total_cites: 0, items: [] };
+  const summary = {
+    scanned: 0,
+    matched: 0,
+    cached_hits: 0,
+    total_rounds: 0,
+    total_cites: 0,
+    discovered_tourn_ids: [],
+    items: [],
+  };
+  const tournFreq = new Map();
 
   for (let i = 0; i < eligible.length; i++) {
     const team = eligible[i];
@@ -389,6 +399,18 @@ export async function bulkFetchTournamentCases({ token, tournament, teams, limit
         summary.matched += 1;
         summary.total_rounds += data.rounds?.length || 0;
         summary.total_cites += data.cites?.length || 0;
+
+        // Collect unique past Tabroom tourn_ids this team competed in
+        const teamTourns = new Set();
+        for (const r of data.rounds || []) {
+          if (r.tourn_id && Number(r.tourn_id) !== Number(tournament.tourn_id)) {
+            teamTourns.add(Number(r.tourn_id));
+          }
+        }
+        for (const tid of teamTourns) {
+          tournFreq.set(tid, (tournFreq.get(tid) || 0) + 1);
+        }
+
         summary.items.push({
           team_key: team.team_key,
           entry_name: team.entry_name,
@@ -413,6 +435,10 @@ export async function bulkFetchTournamentCases({ token, tournament, teams, limit
       }
     }
   }
+
+  summary.discovered_tourn_ids = [...tournFreq.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([tourn_id, team_count]) => ({ tourn_id, team_count }));
 
   return summary;
 }

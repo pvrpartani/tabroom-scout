@@ -64,6 +64,47 @@ export default function App() {
   const [aiOverviewMeta, setAiOverviewMeta] = useState(null);
   const [aiOverviewLoading, setAiOverviewLoading] = useState(false);
   const [aiOverviewError, setAiOverviewError] = useState('');
+  const [autoScouting, setAutoScouting] = useState(false);
+
+  async function runAutoScout() {
+    if (!selectedTournId) return;
+    if (!caselistStatus.configured) {
+      setShowCaselistModal(true);
+      return;
+    }
+    setAutoScouting(true);
+    setError('');
+    setNotice('');
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (caselistToken) headers['x-caselist-token'] = caselistToken;
+      const res = await fetch(`/api/tournaments/${selectedTournId}/auto-scout`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          eventId: eventId ? Number(eventId) : null,
+          eventFamily: eventFamily !== 'ALL' ? eventFamily : null,
+          teamLimit: 25,
+          maxPastTourns: 8,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        if (data.needs_caselist) setShowCaselistModal(true);
+        throw new Error(data.error || 'Auto-scout failed.');
+      }
+      await loadTournaments(selectedTournId);
+      await loadReport(selectedTournId, eventFamily, eventId);
+      const pastNames = (data.past_tournaments_crawled || []).map((p) => p.name).slice(0, 4).join(', ');
+      setNotice(
+        `Auto-Scout complete! Matched ${data.caselist_matched} OpenCaselist wikis (${data.caselist_rounds} disclosed rounds) and crawled ${data.past_tournaments_crawled.length} past circuit tournament(s)${pastNames ? ` (${pastNames}${data.past_tournaments_crawled.length > 4 ? '…' : ''})` : ''}. Now tracking ${data.summary.scouted_entries}/${data.summary.total_entries} teams and ${data.summary.scouted_judges}/${data.summary.total_judges} judges with W–L & verdict history!`
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setAutoScouting(false);
+    }
+  }
 
   async function loadCaselistStatus(tokOverride = caselistToken) {
     try {
@@ -460,9 +501,18 @@ export default function App() {
 
               <div className="tourn-actions">
                 <button
+                  id="auto-scout-btn"
+                  className="btn btn-primary btn-sm"
+                  onClick={runAutoScout}
+                  disabled={autoScouting || ingesting}
+                >
+                  {autoScouting ? <Loader2 size={13} className="spin" /> : <Target size={13} />}
+                  {autoScouting ? 'Auto-Scouting Past Season...' : 'Auto-Scout Past Records & Cases'}
+                </button>
+                <button
                   className="btn btn-secondary btn-sm"
                   onClick={() => handleIngest(null, String(report.tournament.tourn_id), true)}
-                  disabled={ingesting}
+                  disabled={ingesting || autoScouting}
                 >
                   <RefreshCw size={13} className={ingesting ? 'spin' : ''} /> Refresh
                 </button>

@@ -488,6 +488,76 @@ app.post('/api/tournaments/:tournId/ai/frontline', async (req, res) => {
   }
 });
 
+/**
+ * 1-Click Auto-Scout for a selected tournament:
+ * 1. Scans the selected tournament's teams on OpenCaselist (cases + past Tabroom tourn_ids)
+ * 2. Automatically ingests the top shared past Tabroom tournaments into SQLite
+ * 3. Returns updated scouting coverage (W/L, Aff/Neg, judge verdicts, disclosed cases)
+ */
+app.post('/api/tournaments/:tournId/auto-scout', async (req, res) => {
+  try {
+    const tournId = Number(req.params.tournId);
+    const { eventId = null, eventFamily = null, teamLimit = 25, maxPastTourns = 8 } = req.body || {};
+    const report = getTournamentReport(tournId, { eventId, eventFamily });
+    if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
+
+    const token = resolveCaselistToken(req);
+    if (!token) {
+      return res.status(400).json({
+        ok: false,
+        needs_caselist: true,
+        error: 'Sign into OpenCaselist (top bar) so Tabroom Scout can automatically discover each team’s past tournaments, W–L records, judge histories, and disclosed cases.',
+      });
+    }
+
+    // 1. Scan teams on OpenCaselist to get disclosed cases + past Tabroom tourn_ids
+    const clSummary = await bulkFetchTournamentCases({
+      token,
+      tournament: report.tournament,
+      teams: report.teams,
+      limit: Math.min(Number(teamLimit) || 25, 30),
+    });
+
+    // 2. Auto-crawl the most-shared past Tabroom tournaments from those teams' histories
+    const pastToCrawl = (clSummary.discovered_tourn_ids || []).slice(0, Math.min(Number(maxPastTourns) || 8, 12));
+    const crawledPast = [];
+    for (let i = 0; i < pastToCrawl.length; i++) {
+      const { tourn_id: pastId, team_count } = pastToCrawl[i];
+      try {
+        const out = await ingestTournament(pastId, null, false);
+        crawledPast.push({
+          tourn_id: pastId,
+          name: out.tournament.name,
+          ballot_count: out.tournament.ballot_count,
+          shared_teams: team_count,
+          cached: out.cached,
+        });
+        if (!out.cached && i < pastToCrawl.length - 1) {
+          await new Promise((r) => setTimeout(r, 450));
+        }
+      } catch {
+        // Skip private or unavailable past tournaments gracefully
+      }
+    }
+
+    // 3. Recompute report with newly ingested past records & judge verdicts
+    const updatedReport = getTournamentReport(tournId, { eventId, eventFamily });
+
+    res.json({
+      ok: true,
+      caselist_scanned: clSummary.scanned,
+      caselist_matched: clSummary.matched,
+      caselist_rounds: clSummary.total_rounds,
+      caselist_cites: clSummary.total_cites,
+      past_tournaments_crawled: crawledPast,
+      summary: updatedReport.summary,
+      db_summary: updatedReport.db_summary,
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
 // Serve built frontend in production
 const distDir = path.resolve(__dirname, '../dist');
 if (fs.existsSync(distDir)) {
