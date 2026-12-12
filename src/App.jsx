@@ -14,6 +14,7 @@ import {
   Trash2,
   ArrowUpDown,
   Sparkles,
+  FileText,
 } from 'lucide-react';
 import TeamDrawer from './components/TeamDrawer.jsx';
 import JudgeDrawer from './components/JudgeDrawer.jsx';
@@ -21,6 +22,7 @@ import PrepBriefTab from './components/PrepBriefTab.jsx';
 import BatchModal from './components/BatchModal.jsx';
 import AiMarkdown from './components/AiMarkdown.jsx';
 import AiKeyModal from './components/AiKeyModal.jsx';
+import CaselistModal from './components/CaselistModal.jsx';
 
 export default function App() {
   const [urlInput, setUrlInput] = useState('');
@@ -51,10 +53,33 @@ export default function App() {
   const [geminiModel, setGeminiModel] = useState(() => localStorage.getItem('tabroom_scout_gemini_model') || 'gemini-3.8-flash');
   const [aiStatus, setAiStatus] = useState({ configured: false, server_configured: false, model: 'gemini-3.8-flash', default_model: 'gemini-3.8-flash', available_models: [] });
   const [showAiModal, setShowAiModal] = useState(false);
+
+  const [caselistToken, setCaselistToken] = useState(() => localStorage.getItem('tabroom_scout_caselist_token') || '');
+  const [caselistStatus, setCaselistStatus] = useState({ configured: false, server_configured: false });
+  const [showCaselistModal, setShowCaselistModal] = useState(false);
+
   const [aiOverview, setAiOverview] = useState('');
   const [aiOverviewMeta, setAiOverviewMeta] = useState(null);
   const [aiOverviewLoading, setAiOverviewLoading] = useState(false);
   const [aiOverviewError, setAiOverviewError] = useState('');
+
+  async function loadCaselistStatus(tokOverride = caselistToken) {
+    try {
+      const headers = tokOverride ? { 'x-caselist-token': tokOverride } : {};
+      const res = await fetch('/api/caselist/status', { headers });
+      const data = await res.json();
+      if (data.ok) setCaselistStatus(data);
+    } catch {
+      // ignore
+    }
+  }
+
+  function saveCaselistToken(nextToken) {
+    setCaselistToken(nextToken);
+    if (nextToken) localStorage.setItem('tabroom_scout_caselist_token', nextToken);
+    else localStorage.removeItem('tabroom_scout_caselist_token');
+    loadCaselistStatus(nextToken);
+  }
 
   async function loadAiStatus(keyOverride = geminiApiKey, modelOverride = geminiModel) {
     try {
@@ -149,6 +174,7 @@ export default function App() {
   useEffect(() => {
     loadTournaments();
     loadAiStatus();
+    loadCaselistStatus();
   }, []);
 
   useEffect(() => {
@@ -290,10 +316,14 @@ export default function App() {
             </button>
           </form>
 
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button id="gemini-settings-btn" className="btn btn-secondary" onClick={() => setShowAiModal(true)}>
               <span className={`ai-dot ${aiStatus.configured ? 'ai-dot-on' : 'ai-dot-off'}`} />
               <Sparkles size={14} /> {aiStatus.configured ? 'Gemini AI' : 'Set Gemini Key'}
+            </button>
+            <button id="caselist-btn" className="btn btn-secondary" onClick={() => setShowCaselistModal(true)}>
+              <span className={`ai-dot ${caselistStatus.configured ? 'ai-dot-on' : 'ai-dot-off'}`} />
+              <FileText size={14} /> OpenCaselist
             </button>
             <button id="batch-crawl-btn" className="btn btn-secondary" onClick={() => setModalMode('batch')}>
               <Layers size={15} /> Batch Crawl
@@ -904,6 +934,7 @@ export default function App() {
                 judges={report.judges}
                 geminiApiKey={geminiApiKey}
                 geminiModel={geminiModel}
+                caselistToken={caselistToken}
                 onNeedKey={() => setShowAiModal(true)}
               />
             )}
@@ -917,7 +948,10 @@ export default function App() {
         tournId={selectedTournId}
         geminiApiKey={geminiApiKey}
         geminiModel={geminiModel}
+        caselistToken={caselistToken}
+        caselistConnected={caselistStatus.configured}
         onNeedKey={() => setShowAiModal(true)}
+        onNeedCaselist={() => setShowCaselistModal(true)}
         onClose={() => setSelectedTeam(null)}
       />
       <JudgeDrawer
@@ -947,6 +981,14 @@ export default function App() {
           aiStatus={aiStatus}
           onSave={saveGeminiSettings}
           onClose={() => setShowAiModal(false)}
+        />
+      )}
+      {showCaselistModal && (
+        <CaselistModal
+          caselistToken={caselistToken}
+          caselistStatus={caselistStatus}
+          onSaveToken={saveCaselistToken}
+          onClose={() => setShowCaselistModal(false)}
         />
       )}
     </div>

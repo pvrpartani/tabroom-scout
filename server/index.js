@@ -21,6 +21,13 @@ import {
   analyzeJudgeWithGemini,
   analyzePrepBriefWithGemini,
 } from './gemini.js';
+import {
+  resolveCaselistToken,
+  getCaselistStatus,
+  loginOpenCaselist,
+  fetchTeamCasesFromOpenCaselist,
+  getCachedTeamCases,
+} from './opencaselist.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -186,6 +193,22 @@ app.post('/api/tournaments/:tournId/ai/team', async (req, res) => {
     const team = report.teams.find((t) => t.team_key === teamKey);
     if (!team) return res.status(404).json({ ok: false, error: 'Team not found in this tournament.' });
 
+    // Pull cached OpenCaselist cases (or fetch live if caselist token is connected)
+    let caselistData = getCachedTeamCases(team.team_key);
+    const clToken = resolveCaselistToken(req);
+    if (!caselistData && clToken && ['LD', 'PF', 'CX'].includes(team.event_family)) {
+      caselistData = await fetchTeamCasesFromOpenCaselist({
+        token: clToken,
+        teamKey: team.team_key,
+        entryName: team.entry_name,
+        schoolName: team.school_name,
+        studentIds: team.student_ids,
+        studentNames: team.student_names,
+        eventFamily: team.event_family,
+        tournDate: report.tournament.start_date,
+      }).catch(() => null);
+    }
+
     const apiKey = resolveApiKey(req);
     const model = resolveModel(req);
     const result = await analyzeTeamWithGemini({
@@ -193,10 +216,11 @@ app.post('/api/tournaments/:tournId/ai/team', async (req, res) => {
       model,
       tournament: report.tournament,
       team,
+      caselistData,
       dbBallotsCount: report.db_summary.ballots,
       forceRefresh: Boolean(forceRefresh),
     });
-    res.json({ ok: true, ...result });
+    res.json({ ok: true, used_caselist: Boolean(caselistData?.found), ...result });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
@@ -232,16 +256,76 @@ app.post('/api/tournaments/:tournId/ai/prep-brief', async (req, res) => {
     const tournId = Number(req.params.tournId);
     const { ourTeamKey, opponentTeamKey, judgeKey, forceRefresh = false } = req.body || {};
     const brief = generatePrepBrief({ tournId, ourTeamKey, opponentTeamKey, judgeKey });
+
+    let opponentCases = brief.opponent ? getCachedTeamCases(brief.opponent.team_key) : null;
+    const clToken = resolveCaselistToken(req);
+    if (!opponentCases && clToken && brief.opponent && ['LD', 'PF', 'CX'].includes(brief.opponent.event_family)) {
+      opponentCases = await fetchTeamCasesFromOpenCaselist({
+        token: clToken,
+        teamKey: brief.opponent.team_key,
+        entryName: brief.opponent.entry_name,
+        schoolName: brief.opponent.school_name,
+        studentIds: brief.opponent.student_ids,
+        studentNames: brief.opponent.student_names,
+        eventFamily: brief.opponent.event_family,
+        tournDate: brief.tournament.start_date,
+      }).catch(() => null);
+    }
+
     const apiKey = resolveApiKey(req);
     const model = resolveModel(req);
     const result = await analyzePrepBriefWithGemini({
       apiKey,
       model,
       brief,
+      opponentCases,
       dbBallotsCount: getDatabaseSummary().ballots,
       forceRefresh: Boolean(forceRefresh),
     });
-    res.json({ ok: true, brief, ...result });
+    res.json({ ok: true, brief, used_caselist: Boolean(opponentCases?.found), ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// --- OpenCaselist Disclosed Cases Routes ---
+
+app.get('/api/caselist/status', (req, res) => {
+  res.json({ ok: true, ...getCaselistStatus(req) });
+});
+
+app.post('/api/caselist/login', async (req, res) => {
+  try {
+    const { username, password } = req.body || {};
+    const result = await loginOpenCaselist({ username, password });
+    res.json({ ok: true, token: result.token });
+  } catch (err) {
+    res.status(401).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/tournaments/:tournId/caselist/team', async (req, res) => {
+  try {
+    const tournId = Number(req.params.tournId);
+    const { teamKey, forceRefresh = false } = req.body || {};
+    const report = getTournamentReport(tournId);
+    if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
+    const team = report.teams.find((t) => t.team_key === teamKey);
+    if (!team) return res.status(404).json({ ok: false, error: 'Team not found in this tournament.' });
+
+    const token = resolveCaselistToken(req);
+    const data = await fetchTeamCasesFromOpenCaselist({
+      token,
+      teamKey: team.team_key,
+      entryName: team.entry_name,
+      schoolName: team.school_name,
+      studentIds: team.student_ids,
+      studentNames: team.student_names,
+      eventFamily: team.event_family,
+      tournDate: report.tournament.start_date,
+      forceRefresh: Boolean(forceRefresh),
+    });
+    res.json({ ok: true, caselist: data });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }

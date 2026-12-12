@@ -127,6 +127,16 @@ db.exec(`
     content TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS caselist_cache (
+    team_key TEXT PRIMARY KEY,
+    caselist_slug TEXT,
+    school_slug TEXT,
+    team_slug TEXT,
+    wiki_url TEXT,
+    payload_json TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+  );
 `);
 
 export default db;

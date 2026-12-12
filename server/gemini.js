@@ -183,8 +183,16 @@ Give 5 concrete, high-leverage actions for the team before Round 1.`;
   return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
 }
 
-export async function analyzeTeamWithGemini({ apiKey, model, tournament, team, dbBallotsCount, forceRefresh = false }) {
-  const cacheKey = `team:${tournament.tourn_id}:${team.team_key}:${dbBallotsCount}`;
+export async function analyzeTeamWithGemini({ apiKey, model, tournament, team, caselistData = null, dbBallotsCount, forceRefresh = false }) {
+  const hasCases = Boolean(caselistData?.found && (caselistData.rounds?.length || caselistData.cites?.length));
+  const cacheKey = `team:${tournament.tourn_id}:${team.team_key}:${dbBallotsCount}:cl=${hasCases ? caselistData.rounds.length + '-' + caselistData.cites.length : 0}`;
+
+  const caselistSection = hasCases
+    ? `\nOPENCASELIST DISCLOSED CASES & ROUNDS (${caselistData.caselist_slug}, ${caselistData.wiki_url}):
+NOTES: ${caselistData.notes || 'None'}
+DISCLOSED ROUNDS (what they ran): ${JSON.stringify((caselistData.rounds || []).slice(0, 15))}
+DISCLOSED CASE TITLES & CITES: ${JSON.stringify((caselistData.cites || []).slice(0, 12).map((c) => ({ title: c.title, excerpt: String(c.cites || '').slice(0, 450) })))}`
+    : '\nOPENCASELIST DATA: None linked yet for this team.';
 
   const prompt = `Produce a tactical "How to Beat This Team" scouting report for an upcoming round at ${tournament.name}.
 
@@ -208,12 +216,13 @@ ${JSON.stringify({
     topics: team.topics,
     recent_rounds: (team.recent_rounds || []).slice(0, 15),
   })}
+${caselistSection}
 
 Provide these concise sections:
 ### Threat Profile & Strengths
-### Exploitable Weaknesses & Side Vulnerabilities
-### Side-Choice & Round Strategy
-### Key Questions to Prep Against Them`;
+### Disclosed Cases & Argument Tendencies (Aff/Pro vs Neg/Con)
+### Exploitable Weaknesses & Counter-Arguments / Blocks to Prep
+### Side-Choice & Round Strategy`;
 
   return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
 }
@@ -253,8 +262,15 @@ Provide these concise sections:
   return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
 }
 
-export async function analyzePrepBriefWithGemini({ apiKey, model, brief, dbBallotsCount, forceRefresh = false }) {
-  const cacheKey = `prep:${brief.tournament.tourn_id}:${brief.our_team?.team_key || 'none'}:${brief.opponent?.team_key || 'none'}:${brief.judge?.judge_key || 'none'}:${dbBallotsCount}`;
+export async function analyzePrepBriefWithGemini({ apiKey, model, brief, opponentCases = null, dbBallotsCount, forceRefresh = false }) {
+  const hasCases = Boolean(opponentCases?.found && (opponentCases.rounds?.length || opponentCases.cites?.length));
+  const cacheKey = `prep:${brief.tournament.tourn_id}:${brief.our_team?.team_key || 'none'}:${brief.opponent?.team_key || 'none'}:${brief.judge?.judge_key || 'none'}:${dbBallotsCount}:cl=${hasCases ? 1 : 0}`;
+
+  const oppCaseSection = hasCases
+    ? `\nOPPONENT OPENCASELIST DISCLOSED CASES (${opponentCases.caselist_slug}):
+ROUNDS: ${JSON.stringify((opponentCases.rounds || []).slice(0, 12))}
+CASES/CITES: ${JSON.stringify((opponentCases.cites || []).slice(0, 10).map((c) => ({ title: c.title, excerpt: String(c.cites || '').slice(0, 350) })))}`
+    : '';
 
   const prompt = `Build a round-ready Coach's Pre-Round Gameplan for ${brief.tournament.name}.
 
@@ -281,6 +297,7 @@ OPPONENT: ${brief.opponent ? JSON.stringify({
     tier: brief.opponent.tier,
     recent_rounds: (brief.opponent.recent_rounds || []).slice(0, 8),
   }) : 'Not specified'}
+${oppCaseSection}
 
 ASSIGNED JUDGE: ${brief.judge ? JSON.stringify({
     name: brief.judge.full_name,
@@ -300,7 +317,7 @@ BASELINE SIGNALS: ${JSON.stringify(brief.recommendations || [])}
 Provide a sharp, ready-to-read pre-round card with:
 ### 1. Coin Flip / Side Recommendation
 ### 2. Win Condition & Framing for This Judge
-### 3. Attacking This Opponent's Weaknesses
+### 3. Attacking This Opponent's Specific Cases & Weaknesses
 ### 4. Pitfalls to Avoid in Rebuttals`;
 
   return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });

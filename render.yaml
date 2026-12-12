@@ -10,3 +10,5 @@ services:
         value: "22.14.0"
       - key: GEMINI_API_KEY
         sync: false
+      - key: OPENCASELIST_TOKEN
+        sync: false

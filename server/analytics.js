@@ -284,6 +284,7 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
       event_id: entry.event_id,
       event_name: entry.event_name || entry.event_family,
       event_family: entry.event_family,
+      student_ids: JSON.parse(entry.student_ids_json || '[]'),
       student_names: JSON.parse(entry.student_names_json || '[]'),
       tournaments_count: tournamentsCount,
       total_rounds: totalRounds,

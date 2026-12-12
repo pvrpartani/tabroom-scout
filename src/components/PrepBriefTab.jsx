@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Swords, Sparkles, Copy, Check, Loader2 } from 'lucide-react';
 import AiMarkdown from './AiMarkdown.jsx';
 
-export default function PrepBriefTab({ tournId, teams, judges, geminiApiKey, geminiModel, onNeedKey }) {
+export default function PrepBriefTab({ tournId, teams, judges, geminiApiKey, geminiModel, caselistToken, onNeedKey }) {
   const [ourTeamKey, setOurTeamKey] = useState('');
   const [opponentTeamKey, setOpponentTeamKey] = useState(teams[0]?.team_key || '');
   const [judgeKey, setJudgeKey] = useState(judges[0]?.judge_key || '');
@@ -37,6 +37,7 @@ export default function PrepBriefTab({ tournId, teams, judges, geminiApiKey, gem
       const headers = { 'Content-Type': 'application/json' };
       if (geminiApiKey) headers['x-gemini-api-key'] = geminiApiKey;
       if (geminiModel) headers['x-gemini-model'] = geminiModel;
+      if (caselistToken) headers['x-caselist-token'] = caselistToken;
       const res = await fetch(`/api/tournaments/${tournId}/ai/prep-brief`, {
         method: 'POST',
         headers,
@@ -49,7 +50,7 @@ export default function PrepBriefTab({ tournId, teams, judges, geminiApiKey, gem
       }
       if (data.brief) setBrief(data.brief);
       setAiContent(data.content);
-      setAiMeta({ model: data.model, cached: data.cached });
+      setAiMeta({ model: data.model, cached: data.cached, used_caselist: data.used_caselist });
     } catch (err) {
       setAiError(err.message);
     } finally {

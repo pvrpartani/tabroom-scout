@@ -1,20 +1,68 @@
 import React, { useState, useEffect } from 'react';
-import { X, Trophy, Layers, Sparkles, Loader2, RefreshCw } from 'lucide-react';
+import { X, Trophy, Layers, Sparkles, Loader2, RefreshCw, FileText, ExternalLink } from 'lucide-react';
 import AiMarkdown from './AiMarkdown.jsx';
 
-export default function TeamDrawer({ team, tournId, geminiApiKey, geminiModel, onNeedKey, onClose }) {
+export default function TeamDrawer({
+  team,
+  tournId,
+  geminiApiKey,
+  geminiModel,
+  caselistToken,
+  caselistConnected,
+  onNeedKey,
+  onNeedCaselist,
+  onClose,
+}) {
   const [aiContent, setAiContent] = useState('');
   const [aiMeta, setAiMeta] = useState(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState('');
 
+  const [clData, setClData] = useState(null);
+  const [clLoading, setClLoading] = useState(false);
+  const [clError, setClError] = useState('');
+
   useEffect(() => {
     setAiContent('');
     setAiMeta(null);
     setAiError('');
+    setClData(null);
+    setClError('');
   }, [team?.team_key]);
 
   if (!team) return null;
+
+  const supportsCaselist = ['LD', 'PF', 'CX'].includes(team.event_family);
+
+  async function fetchCaselist(forceRefresh = false) {
+    if (!caselistConnected) {
+      onNeedCaselist?.();
+      return;
+    }
+    setClLoading(true);
+    setClError('');
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (caselistToken) headers['x-caselist-token'] = caselistToken;
+      const res = await fetch(`/api/tournaments/${tournId}/caselist/team`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ teamKey: team.team_key, forceRefresh }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        if ((data.error || '').toLowerCase().includes('not connected') || (data.error || '').toLowerCase().includes('expired')) {
+          onNeedCaselist?.();
+        }
+        throw new Error(data.error || 'Failed to fetch OpenCaselist data.');
+      }
+      setClData(data.caselist);
+    } catch (err) {
+      setClError(err.message);
+    } finally {
+      setClLoading(false);
+    }
+  }
 
   async function runAiScout(forceRefresh = false) {
     setAiLoading(true);
@@ -23,6 +71,7 @@ export default function TeamDrawer({ team, tournId, geminiApiKey, geminiModel, o
       const headers = { 'Content-Type': 'application/json' };
       if (geminiApiKey) headers['x-gemini-api-key'] = geminiApiKey;
       if (geminiModel) headers['x-gemini-model'] = geminiModel;
+      if (caselistToken) headers['x-caselist-token'] = caselistToken;
       const res = await fetch(`/api/tournaments/${tournId}/ai/team`, {
         method: 'POST',
         headers,
@@ -34,7 +83,7 @@ export default function TeamDrawer({ team, tournId, geminiApiKey, geminiModel, o
         throw new Error(data.error || 'Gemini AI request failed.');
       }
       setAiContent(data.content);
-      setAiMeta({ model: data.model, cached: data.cached });
+      setAiMeta({ model: data.model, cached: data.cached, used_caselist: data.used_caselist });
     } catch (err) {
       setAiError(err.message);
     } finally {
@@ -92,6 +141,7 @@ export default function TeamDrawer({ team, tournId, geminiApiKey, geminiModel, o
                     {aiMeta && (
                       <div className="sub-cell mono" style={{ marginTop: 10 }}>
                         Powered by {aiMeta.model} {aiMeta.cached ? '· cached' : '· live'}
+                        {aiMeta.used_caselist ? ' · enriched with OpenCaselist cases' : ''}
                       </div>
                     )}
                   </>
@@ -99,6 +149,122 @@ export default function TeamDrawer({ team, tournId, geminiApiKey, geminiModel, o
               </div>
             )}
           </div>
+
+          {/* OpenCaselist Disclosed Cases Panel */}
+          {supportsCaselist && (
+            <div className="card" style={{ marginBottom: 18 }}>
+              <div
+                style={{
+                  padding: '12px 16px',
+                  background: 'var(--surface-subtle)',
+                  borderBottom: '1px solid var(--border)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 13.5 }}>
+                  <FileText size={15} color="var(--navy)" />
+                  OpenCaselist Disclosed Cases &amp; Rounds
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {clData?.wiki_url && (
+                    <a href={clData.wiki_url} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm">
+                      Wiki Page <ExternalLink size={12} />
+                    </a>
+                  )}
+                  <button className="btn btn-secondary btn-sm" onClick={() => fetchCaselist(Boolean(clData))} disabled={clLoading}>
+                    {clLoading ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
+                    {clLoading ? 'Fetching...' : clData ? 'Refresh Wiki' : caselistConnected ? 'Load Disclosed Cases' : 'Sign In to Load Cases'}
+                  </button>
+                </div>
+              </div>
+
+              {(clError || clData) && (
+                <div style={{ padding: 14 }}>
+                  {clError && <div className="alert alert-error" style={{ marginBottom: 0 }}>{clError}</div>}
+                  {clData && !clData.found && (
+                    <div className="sub-cell" style={{ padding: '4px 2px' }}>
+                      {clData.reason}
+                    </div>
+                  )}
+                  {clData && clData.found && (
+                    <>
+                      <div className="sub-cell" style={{ marginBottom: 10 }}>
+                        Matched <strong>{clData.team_display}</strong> ({clData.school_display}) on{' '}
+                        <span className="event-chip">{clData.caselist_slug}</span> — {clData.rounds?.length || 0} disclosed round(s),{' '}
+                        {clData.cites?.length || 0} cite(s).
+                      </div>
+
+                      {clData.rounds?.length > 0 && (
+                        <div className="table-wrap" style={{ marginBottom: clData.cites?.length ? 12 : 0 }}>
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Tournament / Rd</th>
+                                <th>Side</th>
+                                <th>Case / Round Report</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {clData.rounds.slice(0, 12).map((r, i) => (
+                                <tr key={i}>
+                                  <td>
+                                    <div className="primary-cell">{r.tournament || '—'}</div>
+                                    <div className="sub-cell mono">
+                                      Rd {r.round || '—'} {r.opponent ? `vs ${r.opponent}` : ''}
+                                    </div>
+                                  </td>
+                                  <td>
+                                    <span className={`badge ${String(r.side).toLowerCase().startsWith('a') || String(r.side).toLowerCase().startsWith('p') ? 'badge-aff' : 'badge-neg'}`}>
+                                      {r.side || '—'}
+                                    </span>
+                                  </td>
+                                  <td style={{ fontSize: 12.5 }}>
+                                    {r.report ? r.report.slice(0, 260) : <span className="sub-cell">No round report text</span>}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {clData.cites?.length > 0 && (
+                        <div>
+                          <div className="section-title" style={{ marginTop: 8 }}>
+                            Disclosed Case Titles &amp; Cites
+                          </div>
+                          {clData.cites.slice(0, 8).map((c, i) => (
+                            <div
+                              key={i}
+                              style={{
+                                padding: '8px 10px',
+                                background: 'var(--surface-subtle)',
+                                borderRadius: 6,
+                                marginBottom: 6,
+                                fontSize: 12.5,
+                              }}
+                            >
+                              <div className="primary-cell">{c.title}</div>
+                              {c.cites && (
+                                <div className="sub-cell" style={{ whiteSpace: 'pre-line', marginTop: 3 }}>
+                                  {c.cites.slice(0, 280)}
+                                  {c.cites.length > 280 ? '…' : ''}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="drawer-stats">
             <div className="mini-stat">
