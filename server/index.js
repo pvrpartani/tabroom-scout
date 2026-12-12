@@ -183,10 +183,40 @@ app.post('/api/tournaments/:tournId/ai/overview', async (req, res) => {
     const selectedEv = eventId ? report.events.find((e) => e.event_id === Number(eventId)) : null;
     const filterLabel = selectedEv ? selectedEv.name : eventFamily && eventFamily !== 'ALL' ? `${eventFamily} Debate` : 'All Debate Events';
 
+    const scopedEvents = selectedEv
+      ? [selectedEv]
+      : eventFamily && eventFamily !== 'ALL'
+      ? report.events.filter((e) => e.event_family === eventFamily)
+      : report.events;
+    const activeTopics = [...new Map(
+      scopedEvents.map((e) => [e.topic_label, { event: e.name, family: e.event_family, topic: e.topic_label, resolution: e.topic_resolution }])
+    ).values()];
+
+    // Gather cached OpenCaselist cases for teams in this filtered division; quick-scan top 10 if connected & few cached
+    let teamCases = getCachedCasesForTeams(report.teams.map((t) => t.team_key));
+    const clToken = resolveCaselistToken(req);
+    if (clToken && teamCases.length < 3) {
+      await bulkFetchTournamentCases({
+        token: clToken,
+        tournament: report.tournament,
+        teams: report.teams,
+        limit: 10,
+      }).catch(() => null);
+      teamCases = getCachedCasesForTeams(report.teams.map((t) => t.team_key));
+    }
+
     const apiKey = resolveApiKey(req);
     const model = resolveModel(req);
-    const result = await analyzeTournamentWithGemini({ apiKey, model, report, filterLabel, forceRefresh: Boolean(forceRefresh) });
-    res.json({ ok: true, filter_label: filterLabel, ...result });
+    const result = await analyzeTournamentWithGemini({
+      apiKey,
+      model,
+      report,
+      filterLabel,
+      activeTopics,
+      teamCases,
+      forceRefresh: Boolean(forceRefresh),
+    });
+    res.json({ ok: true, filter_label: filterLabel, caselist_teams_used: teamCases.length, ...result });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }

@@ -127,30 +127,55 @@ Rules:
 - Never invent statistics or rounds that are not in the data. If historical ballot data is sparse or 0 (e.g., an upcoming tournament without past circuit tournaments crawled yet), explicitly state what is known from the entry/judge pool and recommend which past circuit tournaments to crawl next.
 - Write cleanly in Markdown with crisp headings and bullet points. Keep every insight practical and specific—no generic debate platitudes.`;
 
-export async function analyzeTournamentWithGemini({ apiKey, model, report, filterLabel = 'All Debate Events', forceRefresh = false }) {
+export async function analyzeTournamentWithGemini({
+  apiKey,
+  model,
+  report,
+  filterLabel = 'All Debate Events',
+  activeTopics = [],
+  teamCases = [],
+  forceRefresh = false,
+}) {
   const { tournament, summary, teams, judges, top_schools, topic_breakdown, db_summary } = report;
 
-  const compactTeams = teams.slice(0, 25).map((t) => ({
-    rank: t.rank,
-    name: t.entry_name,
-    school: t.school_name,
-    event: t.event_family,
-    division: t.event_name,
-    comps: t.tournaments_count,
-    record: `${t.wins}-${t.losses}`,
-    win_rate: t.win_rate,
-    aff_wr: t.aff_win_rate,
-    neg_wr: t.neg_win_rate,
-    elim_wins: t.elim_wins,
-    avg_pts: t.avg_speaker_points,
-    power: t.power_score,
-    tier: t.tier,
-  }));
+  const caseByTeamKey = new Map(teamCases.map((c) => [c.team_key, c]));
+
+  const compactTeams = teams.slice(0, 35).map((t) => {
+    const cl = caseByTeamKey.get(t.team_key);
+    return {
+      rank: t.rank,
+      name: t.entry_name,
+      school: t.school_name,
+      event: t.event_family,
+      division: t.event_name,
+      comps: t.tournaments_count,
+      record: `${t.wins}-${t.losses}`,
+      win_rate: t.win_rate,
+      aff_wr: t.aff_win_rate,
+      neg_wr: t.neg_win_rate,
+      elim_wins: t.elim_wins,
+      avg_pts: t.avg_speaker_points,
+      power: t.power_score,
+      tier: t.tier,
+      disclosed_cases: cl
+        ? {
+            wiki: cl.caselist_slug,
+            rounds: (cl.rounds || []).slice(0, 4).map((r) => ({
+              side: r.side,
+              tourn: r.tournament,
+              report: String(r.report || '').slice(0, 180),
+            })),
+            cites: (cl.cites || []).slice(0, 4).map((ct) => ct.title),
+          }
+        : null,
+    };
+  });
 
   const compactJudges = judges.slice(0, 25).map((j) => ({
     name: j.full_name,
     school: j.school_name,
     pool: j.category_name,
+    archetype: j.archetype,
     rounds: j.rounds_judged,
     aff_pct: j.aff_pct,
     neg_pct: j.neg_pct,
@@ -159,28 +184,30 @@ export async function analyzeTournamentWithGemini({ apiKey, model, report, filte
     avg_pts: j.avg_speaker_points,
   }));
 
-  const cacheKey = `overview:${tournament.tourn_id}:${filterLabel}:${db_summary.ballots}:${summary.total_entries}:${summary.total_judges}`;
+  const cacheKey = `overview2:${tournament.tourn_id}:${filterLabel}:${db_summary.ballots}:${summary.total_entries}:${summary.total_judges}:cl=${teamCases.length}`;
 
-  const prompt = `Analyze this high school debate tournament and produce an Executive Scouting & Prep Brief scoped strictly to: ${filterLabel}.
+  const prompt = `Analyze the teams entered in this high school debate tournament and produce a practical Opposition & Case Presentation Brief scoped strictly to: ${filterLabel}.
 
 TOURNAMENT: ${tournament.name} (${tournament.start_date} to ${tournament.end_date}, ${tournament.city} ${tournament.state})
 ACTIVE FILTER SCOPE: ${filterLabel}
+ACTIVE TOPIC / RESOLUTION(S): ${JSON.stringify(activeTopics)}
 SUMMARY: ${JSON.stringify(summary)}
-DATABASE CONTEXT: ${JSON.stringify(db_summary)}
-TOP SCHOOLS: ${JSON.stringify(top_schools.slice(0, 10))}
-TOPIC SIDE-BIAS DATA: ${JSON.stringify(topic_breakdown.slice(0, 8))}
-TOP 25 TEAMS IN FIELD: ${JSON.stringify(compactTeams)}
-TOP 25 JUDGES IN POOL: ${JSON.stringify(compactJudges)}
+TOP SCHOOLS IN FIELD: ${JSON.stringify(top_schools.slice(0, 10))}
+TOPIC SIDE-BIAS DATA: ${JSON.stringify(topic_breakdown.slice(0, 6))}
+TEAMS IN THIS FIELD (up to 35, with OpenCaselist disclosed cases where available):
+${JSON.stringify(compactTeams)}
+JUDGE POOL (top 25): ${JSON.stringify(compactJudges)}
 
-Provide these exact sections:
-### 1. Field Strength & Championship Contenders
-Identify the toughest threats, powerhouse schools, and any dark horses or side-imbalanced top seeds.
-### 2. Judge Pool Meta & Adaptation
-Analyze overall Aff/Neg skew, high-squirrel judges to watch out for in elims, speaker point scales, and how debaters should adapt their framing/delivery.
-### 3. Topic & Side Strategy
-Evaluate the active resolution(s) and side-bias stats to recommend coin-flip/side strategy and core prep angles.
-### 4. Top 5 Pre-Tournament Prep Priorities
-Give 5 concrete, high-leverage actions for the team before Round 1.`;
+Provide these exact sections so competing students know what opponents will present and how to beat them:
+### 1. What Teams in This Field Will Present (Aff/Pro & Neg/Con Breakdown)
+- For teams with OpenCaselist disclosures, explicitly list the exact cases, plans, contentions, frameworks, DAs, CPs, and Ks they have run.
+- For teams/divisions without disclosures (e.g., Novice or unscouted entries), analyze the active topic resolution and division level (${filterLabel}) to predict the core Aff/Pro cases and Neg/Con strategies these teams and schools are most likely to present.
+### 2. Team-by-Team Watchlist (Key Opponents & Likely Presentations)
+Highlight the standout teams and powerhouse schools in this exact field—what each is likely to run (citing their disclosed cases or school/division tendencies) and the #1 way to counter them.
+### 3. Judge Pool Meta & Winning Strategy
+Explain how this judge pool's Aff/Neg skew, squirrel rate, and experienced vs. parent/lay mix should shape which arguments and delivery style students run.
+### 4. Pre-Tournament Prep & Blockfile Checklist
+Give 5–6 specific frontline blocks, turns, or framework answers students should write before Round 1.`;
 
   return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
 }
