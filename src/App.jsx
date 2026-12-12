@@ -1,0 +1,797 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  Search,
+  RefreshCw,
+  Download,
+  Layers,
+  Compass,
+  Users,
+  Scale,
+  BookOpen,
+  Swords,
+  Loader2,
+  ExternalLink,
+  Trash2,
+  ArrowUpDown,
+} from 'lucide-react';
+import TeamDrawer from './components/TeamDrawer.jsx';
+import JudgeDrawer from './components/JudgeDrawer.jsx';
+import PrepBriefTab from './components/PrepBriefTab.jsx';
+import BatchModal from './components/BatchModal.jsx';
+
+export default function App() {
+  const [urlInput, setUrlInput] = useState('');
+  const [ingesting, setIngesting] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const [tournaments, setTournaments] = useState([]);
+  const [dbSummary, setDbSummary] = useState({ tournaments: 0, teams: 0, judges: 0, ballots: 0 });
+  const [selectedTournId, setSelectedTournId] = useState(null);
+
+  const [report, setReport] = useState(null);
+  const [loadingReport, setLoadingReport] = useState(false);
+
+  const [activeTab, setActiveTab] = useState('teams');
+  const [eventFamily, setEventFamily] = useState('ALL');
+  const [eventId, setEventId] = useState('');
+  const [search, setSearch] = useState('');
+
+  const [teamSort, setTeamSort] = useState({ key: 'power_score', dir: 'desc' });
+  const [judgeSort, setJudgeSort] = useState({ key: 'rounds_judged', dir: 'desc' });
+
+  const [selectedTeam, setSelectedTeam] = useState(null);
+  const [selectedJudge, setSelectedJudge] = useState(null);
+  const [modalMode, setModalMode] = useState(null); // 'batch' | 'discover' | null
+
+  async function loadTournaments(selectId = null) {
+    const res = await fetch('/api/tournaments');
+    const data = await res.json();
+    setTournaments(data.tournaments || []);
+    setDbSummary(data.summary || { tournaments: 0, teams: 0, judges: 0, ballots: 0 });
+    if (selectId) {
+      setSelectedTournId(selectId);
+    } else if (!selectedTournId && data.tournaments?.length > 0) {
+      setSelectedTournId(data.tournaments[0].tourn_id);
+    }
+  }
+
+  async function loadReport(tid, fam = eventFamily, evId = eventId) {
+    if (!tid) return;
+    setLoadingReport(true);
+    setError('');
+    try {
+      const qs = new URLSearchParams();
+      if (evId) qs.set('eventId', evId);
+      else if (fam && fam !== 'ALL') qs.set('eventFamily', fam);
+      const res = await fetch(`/api/tournaments/${tid}/report?${qs.toString()}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load report');
+      setReport(data);
+      if (data.db_summary) setDbSummary(data.db_summary);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoadingReport(false);
+    }
+  }
+
+  useEffect(() => {
+    loadTournaments();
+  }, []);
+
+  useEffect(() => {
+    if (selectedTournId) {
+      loadReport(selectedTournId, eventFamily, eventId);
+    } else {
+      setReport(null);
+    }
+  }, [selectedTournId, eventFamily, eventId]);
+
+  async function handleIngest(e, overrideUrl = null, forceRefresh = false) {
+    if (e) e.preventDefault();
+    const target = (overrideUrl ?? urlInput).trim();
+    if (!target) return;
+
+    setIngesting(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await fetch('/api/tournaments/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: target, forceRefresh }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || 'Failed to analyze Tabroom link.');
+
+      setUrlInput('');
+      setEventFamily('ALL');
+      setEventId(data.event_id ? String(data.event_id) : '');
+      await loadTournaments(data.tourn_id);
+      if (data.tourn_id === selectedTournId) {
+        await loadReport(data.tourn_id, 'ALL', data.event_id ? String(data.event_id) : '');
+      }
+      setNotice(
+        `${data.cached ? 'Loaded cached' : 'Crawled & indexed'} "${data.tournament.name}" (${data.tournament.entry_count} debate entries, ${data.tournament.judge_count} judges, ${data.tournament.ballot_count} ballots).`
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setIngesting(false);
+    }
+  }
+
+  async function handleDeleteTournament(tid) {
+    await fetch(`/api/tournaments/${tid}`, { method: 'DELETE' });
+    const nextList = tournaments.filter((t) => t.tourn_id !== tid);
+    setTournaments(nextList);
+    if (selectedTournId === tid) {
+      setSelectedTournId(nextList[0]?.tourn_id || null);
+    }
+    loadTournaments();
+  }
+
+  const eventFamilies = useMemo(() => {
+    if (!report?.events) return [];
+    return [...new Set(report.events.map((e) => e.event_family))];
+  }, [report]);
+
+  const filteredTeams = useMemo(() => {
+    if (!report?.teams) return [];
+    const q = search.trim().toLowerCase();
+    const list = q
+      ? report.teams.filter(
+          (t) =>
+            t.entry_name.toLowerCase().includes(q) ||
+            t.school_name.toLowerCase().includes(q) ||
+            (t.entry_code || '').toLowerCase().includes(q) ||
+            t.event_name.toLowerCase().includes(q)
+        )
+      : [...report.teams];
+
+    const { key, dir } = teamSort;
+    list.sort((a, b) => {
+      const av = a[key] ?? -999;
+      const bv = b[key] ?? -999;
+      if (typeof av === 'string') return dir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
+      return dir === 'asc' ? av - bv : bv - av;
+    });
+    return list;
+  }, [report, search, teamSort]);
+
+  const filteredJudges = useMemo(() => {
+    if (!report?.judges) return [];
+    const q = search.trim().toLowerCase();
+    const list = q
+      ? report.judges.filter(
+          (j) =>
+            j.full_name.toLowerCase().includes(q) ||
+            j.school_name.toLowerCase().includes(q) ||
+            (j.category_name || '').toLowerCase().includes(q) ||
+            (j.bias_label || '').toLowerCase().includes(q)
+        )
+      : [...report.judges];
+
+    const { key, dir } = judgeSort;
+    list.sort((a, b) => {
+      const av = a[key] ?? -999;
+      const bv = b[key] ?? -999;
+      if (typeof av === 'string') return dir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
+      return dir === 'asc' ? av - bv : bv - av;
+    });
+    return list;
+  }, [report, search, judgeSort]);
+
+  function toggleTeamSort(key) {
+    setTeamSort((prev) => ({ key, dir: prev.key === key && prev.dir === 'desc' ? 'asc' : 'desc' }));
+  }
+
+  function toggleJudgeSort(key) {
+    setJudgeSort((prev) => ({ key, dir: prev.key === key && prev.dir === 'desc' ? 'asc' : 'desc' }));
+  }
+
+  return (
+    <div>
+      {/* Sticky Top Command Bar */}
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            <div className="brand-mark">TS</div>
+            <div>
+              <div className="brand-title">Tabroom Scout</div>
+              <div className="brand-sub">High School Debate &amp; Judge Intelligence</div>
+            </div>
+          </div>
+
+          <form className="ingest-form" onSubmit={handleIngest}>
+            <input
+              id="tabroom-url-input"
+              type="text"
+              className="ingest-input"
+              placeholder="Paste Tabroom competition link or tourn_id (e.g. 40829 or 30082)..."
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+            />
+            <button id="analyze-btn" type="submit" className="btn btn-primary" disabled={ingesting || !urlInput.trim()}>
+              {ingesting ? <Loader2 size={15} className="spin" /> : <Search size={15} />}
+              {ingesting ? 'Crawling...' : 'Analyze'}
+            </button>
+          </form>
+
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button id="batch-crawl-btn" className="btn btn-secondary" onClick={() => setModalMode('batch')}>
+              <Layers size={15} /> Batch Crawl
+            </button>
+            <button id="discover-btn" className="btn btn-secondary" onClick={() => setModalMode('discover')}>
+              <Compass size={15} /> Discover
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="container">
+        {error && (
+          <div className="alert alert-error">
+            <span>{error}</span>
+            <button className="btn btn-ghost btn-sm" onClick={() => setError('')}>
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {notice && (
+          <div className="alert alert-info">
+            <span>{notice}</span>
+            <button className="btn btn-ghost btn-sm" onClick={() => setNotice('')}>
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Indexed Tournaments Switcher Bar */}
+        {tournaments.length > 0 && (
+          <div className="db-bar">
+            <div className="tourn-pills">
+              {tournaments.map((t) => (
+                <button
+                  key={t.tourn_id}
+                  className={`tourn-pill ${t.tourn_id === selectedTournId ? 'active' : ''}`}
+                  onClick={() => {
+                    setSelectedTournId(t.tourn_id);
+                    setEventFamily('ALL');
+                    setEventId('');
+                  }}
+                >
+                  <span>{t.name}</span>
+                  <span className="mono" style={{ opacity: 0.72, fontSize: 11 }}>
+                    #{t.tourn_id}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="db-meta">
+              <span>{dbSummary.tournaments} tourns</span>
+              <span>·</span>
+              <span>{dbSummary.teams} teams</span>
+              <span>·</span>
+              <span>{dbSummary.judges} judges</span>
+              <span>·</span>
+              <span>{dbSummary.ballots} ballots</span>
+            </div>
+          </div>
+        )}
+
+        {/* Empty State */}
+        {!selectedTournId && !loadingReport && (
+          <section className="empty-hero">
+            <h1>Scout every team and judge before round one.</h1>
+            <p>
+              Paste any Tabroom.com tournament link above to crawl entries, rank competing teams by win/loss history and speaker points, and analyze every judge&apos;s voting bias and past verdicts by debate topic.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <button className="btn btn-primary" onClick={() => setModalMode('discover')}>
+                <Compass size={15} /> Browse Live Tabroom Tournaments
+              </button>
+              <button className="btn btn-secondary" onClick={() => setModalMode('batch')}>
+                <Layers size={15} /> Batch Crawl Past Circuit Competitions
+              </button>
+            </div>
+            <div className="sample-list">
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => handleIngest(null, '30082')}
+                disabled={ingesting}
+              >
+                Try sample: IDC Varsity State (#30082)
+              </button>
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => handleIngest(null, '40829')}
+                disabled={ingesting}
+              >
+                Try sample: Regent Legacy Invitational (#40829)
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Active Tournament Report */}
+        {loadingReport && (
+          <div style={{ textAlign: 'center', padding: 64, color: 'var(--ink-muted)' }}>
+            <Loader2 size={26} className="spin" />
+            <div style={{ marginTop: 10 }}>Computing team rankings &amp; judge verdict analytics...</div>
+          </div>
+        )}
+
+        {report && !loadingReport && (
+          <>
+            <div className="tourn-header">
+              <div>
+                <h1>{report.tournament.name}</h1>
+                <div className="tourn-sub">
+                  <span>
+                    {report.tournament.start_date || 'Date TBD'}
+                    {report.tournament.end_date && report.tournament.end_date !== report.tournament.start_date
+                      ? ` → ${report.tournament.end_date}`
+                      : ''}
+                  </span>
+                  {(report.tournament.city || report.tournament.state) && (
+                    <span>{[report.tournament.city, report.tournament.state].filter(Boolean).join(', ')}</span>
+                  )}
+                  <a
+                    href={report.tournament.source_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: 'var(--navy)', display: 'inline-flex', alignItems: 'center', gap: 4, textDecoration: 'none', fontWeight: 500 }}
+                  >
+                    Open on Tabroom <ExternalLink size={12} />
+                  </a>
+                </div>
+              </div>
+
+              <div className="tourn-actions">
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => handleIngest(null, String(report.tournament.tourn_id), true)}
+                  disabled={ingesting}
+                >
+                  <RefreshCw size={13} className={ingesting ? 'spin' : ''} /> Refresh
+                </button>
+                <a
+                  className="btn btn-secondary btn-sm"
+                  href={`/api/tournaments/${report.tournament.tourn_id}/export?${new URLSearchParams(
+                    eventId ? { eventId } : eventFamily !== 'ALL' ? { eventFamily } : {}
+                  ).toString()}`}
+                  style={{ textDecoration: 'none' }}
+                >
+                  <Download size={13} /> Export Report (.md)
+                </a>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => handleDeleteTournament(report.tournament.tourn_id)}
+                  title="Remove from local database"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            </div>
+
+            {/* KPI Strip */}
+            <section className="kpi-grid">
+              <div className="kpi-card">
+                <div className="kpi-label">Debate Entries</div>
+                <div className="kpi-value">{report.summary.total_entries}</div>
+                <div className="kpi-foot">
+                  {report.summary.scouted_entries} with recorded W–L history
+                </div>
+              </div>
+              <div className="kpi-card">
+                <div className="kpi-label">Judge Pool</div>
+                <div className="kpi-value">{report.summary.total_judges}</div>
+                <div className="kpi-foot">
+                  {report.summary.scouted_judges} with recorded ballot verdicts
+                </div>
+              </div>
+              <div className="kpi-card">
+                <div className="kpi-label">Top Threats (S / A Tier)</div>
+                <div className="kpi-value">
+                  {report.summary.s_tier_count} <span style={{ color: 'var(--ink-muted)', fontSize: 18 }}>/ {report.summary.a_tier_count}</span>
+                </div>
+                <div className="kpi-foot">
+                  Avg scouted power: {report.summary.avg_field_power ?? '—'}
+                </div>
+              </div>
+              <div className="kpi-card">
+                <div className="kpi-label">Schools Competing</div>
+                <div className="kpi-value">{report.summary.schools_count}</div>
+                <div className="kpi-foot">
+                  Across {report.events.length} debate event{report.events.length === 1 ? '' : 's'}
+                </div>
+              </div>
+            </section>
+
+            {/* Tabs & Filters */}
+            <div className="controls-row">
+              <div className="tabs" role="tablist">
+                <button
+                  className={`tab-btn ${activeTab === 'teams' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('teams')}
+                >
+                  <Users size={14} /> Teams ({filteredTeams.length})
+                </button>
+                <button
+                  className={`tab-btn ${activeTab === 'judges' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('judges')}
+                >
+                  <Scale size={14} /> Judges ({filteredJudges.length})
+                </button>
+                <button
+                  className={`tab-btn ${activeTab === 'topics' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('topics')}
+                >
+                  <BookOpen size={14} /> Topics &amp; Schools
+                </button>
+                <button
+                  className={`tab-btn ${activeTab === 'prep' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('prep')}
+                >
+                  <Swords size={14} /> Prep Brief
+                </button>
+              </div>
+
+              <div className="filters-group">
+                {(activeTab === 'teams' || activeTab === 'judges') && (
+                  <input
+                    type="text"
+                    className="search-input"
+                    placeholder={activeTab === 'teams' ? 'Filter team, school, code...' : 'Filter judge, school, bias...'}
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                )}
+
+                {eventFamilies.length > 1 && (
+                  <select
+                    className="select-input"
+                    value={eventFamily}
+                    onChange={(e) => {
+                      setEventFamily(e.target.value);
+                      setEventId('');
+                    }}
+                  >
+                    <option value="ALL">All Debate Formats</option>
+                    {eventFamilies.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {report.events.length > 1 && (
+                  <select
+                    className="select-input"
+                    value={eventId}
+                    onChange={(e) => setEventId(e.target.value)}
+                  >
+                    <option value="">All Divisions</option>
+                    {report.events.map((ev) => (
+                      <option key={ev.event_id} value={ev.event_id}>
+                        {ev.name} ({ev.entry_count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+
+            {/* TAB 1: TEAM RANKINGS */}
+            {activeTab === 'teams' && (
+              <div className="card">
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th className="sortable" onClick={() => toggleTeamSort('rank')}>
+                          Rank <ArrowUpDown size={11} />
+                        </th>
+                        <th className="sortable" onClick={() => toggleTeamSort('entry_name')}>
+                          Team / School <ArrowUpDown size={11} />
+                        </th>
+                        <th>Event</th>
+                        <th className="sortable" onClick={() => toggleTeamSort('tournaments_count')}>
+                          Comps <ArrowUpDown size={11} />
+                        </th>
+                        <th className="sortable" onClick={() => toggleTeamSort('wins')}>
+                          W–L <ArrowUpDown size={11} />
+                        </th>
+                        <th className="sortable" onClick={() => toggleTeamSort('win_rate')}>
+                          Win % <ArrowUpDown size={11} />
+                        </th>
+                        <th>Aff / Neg</th>
+                        <th className="sortable" onClick={() => toggleTeamSort('avg_speaker_points')}>
+                          Avg Pts <ArrowUpDown size={11} />
+                        </th>
+                        <th className="sortable" onClick={() => toggleTeamSort('power_score')}>
+                          Power <ArrowUpDown size={11} />
+                        </th>
+                        <th>Tier</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredTeams.map((t) => (
+                        <tr key={t.entry_id} className="clickable" onClick={() => setSelectedTeam(t)}>
+                          <td className="mono" style={{ fontWeight: 600, color: 'var(--ink-muted)' }}>
+                            #{t.rank}
+                          </td>
+                          <td>
+                            <div className="primary-cell">{t.entry_name}</div>
+                            <div className="sub-cell">
+                              {t.school_name}
+                              {t.entry_code ? ` · ${t.entry_code}` : ''}
+                            </div>
+                          </td>
+                          <td>
+                            <span className="event-chip">{t.event_family}</span>
+                            <div className="sub-cell">{t.event_name}</div>
+                          </td>
+                          <td className="mono">{t.tournaments_count}</td>
+                          <td className="mono">
+                            {t.wins}–{t.losses}
+                            {t.elim_wins > 0 && <span className="sub-cell"> ({t.elim_wins}E)</span>}
+                          </td>
+                          <td className="mono" style={{ fontWeight: 600 }}>
+                            {t.win_rate != null ? `${t.win_rate}%` : '—'}
+                          </td>
+                          <td className="mono" style={{ fontSize: 12 }}>
+                            <span style={{ color: 'var(--aff)' }}>{t.aff_win_rate != null ? `${t.aff_win_rate}%` : '—'}</span>
+                            {' / '}
+                            <span style={{ color: 'var(--neg)' }}>{t.neg_win_rate != null ? `${t.neg_win_rate}%` : '—'}</span>
+                          </td>
+                          <td className="mono">
+                            {t.event_family === 'Congress' ? (t.avg_rank != null ? `Rk ${t.avg_rank}` : '—') : (t.avg_speaker_points ?? '—')}
+                          </td>
+                          <td>
+                            <div className="power-bar-wrap">
+                              <div className="power-bar-track">
+                                <div className="power-bar-fill" style={{ width: `${Math.min(100, t.power_score)}%` }} />
+                              </div>
+                              <span className="mono" style={{ fontSize: 12, fontWeight: 600, width: 34, textAlign: 'right' }}>
+                                {t.power_score}
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            <span className={`badge badge-${t.tier === 'Unscouted' ? 'new' : t.tier.toLowerCase()}`}>
+                              {t.tier}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                      {filteredTeams.length === 0 && (
+                        <tr>
+                          <td colSpan={10} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-muted)' }}>
+                            No debate entries match your current filter.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: JUDGE VERDICT ANALYTICS */}
+            {activeTab === 'judges' && (
+              <div className="card">
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th className="sortable" onClick={() => toggleJudgeSort('full_name')}>
+                          Judge / Affiliation <ArrowUpDown size={11} />
+                        </th>
+                        <th>Pool</th>
+                        <th className="sortable" onClick={() => toggleJudgeSort('rounds_judged')}>
+                          Rds (Tourns) <ArrowUpDown size={11} />
+                        </th>
+                        <th className="sortable" onClick={() => toggleJudgeSort('aff_pct')}>
+                          Aff/Pro vs Neg/Con <ArrowUpDown size={11} />
+                        </th>
+                        <th>Verdict Bias</th>
+                        <th className="sortable" onClick={() => toggleJudgeSort('squirrel_rate')}>
+                          Squirrel % <ArrowUpDown size={11} />
+                        </th>
+                        <th className="sortable" onClick={() => toggleJudgeSort('avg_speaker_points')}>
+                          Avg Pts <ArrowUpDown size={11} />
+                        </th>
+                        <th>Paradigm</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredJudges.map((j) => (
+                        <tr key={j.judge_id} className="clickable" onClick={() => setSelectedJudge(j)}>
+                          <td>
+                            <div className="primary-cell">{j.full_name}</div>
+                            <div className="sub-cell">{j.school_name}</div>
+                          </td>
+                          <td>
+                            <span className="event-chip">{j.category_name}</span>
+                          </td>
+                          <td className="mono">
+                            <strong>{j.rounds_judged}</strong>{' '}
+                            <span className="sub-cell">({j.tournaments_judged})</span>
+                          </td>
+                          <td>
+                            {j.decided_rounds > 0 ? (
+                              <div>
+                                <div className="split-bar">
+                                  <div className="split-aff" style={{ width: `${j.aff_pct}%` }} />
+                                  <div className="split-neg" style={{ width: `${j.neg_pct}%` }} />
+                                </div>
+                                <div className="split-labels">
+                                  <span style={{ color: 'var(--aff)' }}>A {j.aff_pct}%</span>
+                                  <span style={{ color: 'var(--neg)' }}>N {j.neg_pct}%</span>
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="sub-cell">No ballots yet</span>
+                            )}
+                          </td>
+                          <td>
+                            <span className={`badge badge-${j.bias_severity}`}>{j.bias_label}</span>
+                          </td>
+                          <td className="mono">
+                            {j.squirrel_rate != null ? `${j.squirrel_rate}%` : '—'}
+                            {j.panel_rounds > 0 && <div className="sub-cell">{j.panel_rounds} panels</div>}
+                          </td>
+                          <td className="mono">{j.avg_speaker_points ?? '—'}</td>
+                          <td onClick={(e) => e.stopPropagation()}>
+                            <a
+                              href={j.paradigm_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="btn btn-ghost btn-sm"
+                            >
+                              View <ExternalLink size={12} />
+                            </a>
+                          </td>
+                        </tr>
+                      ))}
+                      {filteredJudges.length === 0 && (
+                        <tr>
+                          <td colSpan={8} style={{ textAlign: 'center', padding: 36, color: 'var(--ink-muted)' }}>
+                            No judges match your current filter.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: TOPICS & SCHOOLS */}
+            {activeTab === 'topics' && (
+              <div className="two-col">
+                <div className="card">
+                  <div style={{ padding: '16px 18px', borderBottom: '1px solid var(--border)', fontWeight: 600 }}>
+                    Debate Topics &amp; Side Bias Across Indexed Tournaments
+                  </div>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Topic &amp; Resolution</th>
+                          <th>Ballots</th>
+                          <th>Aff/Pro vs Neg/Con</th>
+                          <th>Avg Pts</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {report.topic_breakdown.map((tp) => (
+                          <tr key={`${tp.topic_label}-${tp.event_family}`}>
+                            <td>
+                              <div className="primary-cell">
+                                <span className="event-chip" style={{ marginRight: 7 }}>
+                                  {tp.event_family}
+                                </span>
+                                {tp.topic_label}
+                              </div>
+                              <div className="sub-cell">{tp.topic_resolution}</div>
+                            </td>
+                            <td className="mono">{tp.decided}</td>
+                            <td>
+                              {tp.decided > 0 ? (
+                                <div>
+                                  <div className="split-bar">
+                                    <div className="split-aff" style={{ width: `${tp.aff_win_pct}%` }} />
+                                    <div className="split-neg" style={{ width: `${tp.neg_win_pct}%` }} />
+                                  </div>
+                                  <div className="split-labels">
+                                    <span style={{ color: 'var(--aff)' }}>A {tp.aff_win_pct}%</span>
+                                    <span style={{ color: 'var(--neg)' }}>N {tp.neg_win_pct}%</span>
+                                  </div>
+                                </div>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="mono">{tp.avg_points ?? '—'}</td>
+                          </tr>
+                        ))}
+                        {report.topic_breakdown.length === 0 && (
+                          <tr>
+                            <td colSpan={4} style={{ textAlign: 'center', padding: 28, color: 'var(--ink-muted)' }}>
+                              No completed ballots indexed yet. Ingest past tournaments to see topic-level side skew.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="card">
+                  <div style={{ padding: '16px 18px', borderBottom: '1px solid var(--border)', fontWeight: 600 }}>
+                    Strongest Schools in This Field
+                  </div>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>School</th>
+                          <th>Entries</th>
+                          <th>Win %</th>
+                          <th>Avg Power</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {report.top_schools.map((s) => (
+                          <tr key={s.school_name}>
+                            <td className="primary-cell">{s.school_name}</td>
+                            <td className="mono">{s.entries}</td>
+                            <td className="mono">{s.win_rate != null ? `${s.win_rate}%` : '—'}</td>
+                            <td className="mono" style={{ fontWeight: 600 }}>
+                              {s.avg_power || '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 4: PRE-ROUND PREP BRIEF */}
+            {activeTab === 'prep' && (
+              <PrepBriefTab
+                tournId={report.tournament.tourn_id}
+                teams={report.teams}
+                judges={report.judges}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Detail Drawers & Modals */}
+      <TeamDrawer team={selectedTeam} onClose={() => setSelectedTeam(null)} />
+      <JudgeDrawer judge={selectedJudge} onClose={() => setSelectedJudge(null)} />
+      {modalMode && (
+        <BatchModal
+          mode={modalMode}
+          onClose={() => setModalMode(null)}
+          onComplete={async (_data, selectTid = null) => {
+            await loadTournaments(selectTid);
+            if (selectedTournId) {
+              await loadReport(selectTid || selectedTournId, eventFamily, eventId);
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}

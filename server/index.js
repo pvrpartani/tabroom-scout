@@ -1,0 +1,160 @@
+import express from 'express';
+import cors from 'cors';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import db from './db.js';
+import { parseTabroomInput, ingestTournament, discoverTabroomTournaments } from './tabroom.js';
+import {
+  getDatabaseSummary,
+  listTournaments,
+  getTournamentReport,
+  generatePrepBrief,
+  buildMarkdownExport,
+} from './analytics.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const app = express();
+const PORT = process.env.PORT || 3001;
+
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, db: getDatabaseSummary() });
+});
+
+app.get('/api/tournaments', (_req, res) => {
+  res.json({
+    tournaments: listTournaments(),
+    summary: getDatabaseSummary(),
+  });
+});
+
+app.post('/api/tournaments/ingest', async (req, res) => {
+  try {
+    const { url, forceRefresh = false } = req.body || {};
+    const parsed = parseTabroomInput(url);
+    const result = await ingestTournament(parsed.tournId, parsed.sourceUrl, Boolean(forceRefresh));
+    res.json({
+      ok: true,
+      tourn_id: parsed.tournId,
+      event_id: parsed.eventId,
+      cached: result.cached,
+      tournament: result.tournament,
+      summary: getDatabaseSummary(),
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message || 'Failed to ingest tournament.' });
+  }
+});
+
+app.post('/api/tournaments/batch', async (req, res) => {
+  const { urls = [], forceRefresh = false } = req.body || {};
+  if (!Array.isArray(urls) || urls.length === 0) {
+    return res.status(400).json({ ok: false, error: 'Provide an array of Tabroom URLs or tournament IDs.' });
+  }
+
+  const results = [];
+  for (let i = 0; i < Math.min(urls.length, 25); i++) {
+    const raw = urls[i];
+    if (!String(raw || '').trim()) continue;
+    try {
+      const parsed = parseTabroomInput(raw);
+      const out = await ingestTournament(parsed.tournId, parsed.sourceUrl, Boolean(forceRefresh));
+      results.push({ input: raw, ok: true, tourn_id: parsed.tournId, name: out.tournament.name, cached: out.cached });
+      // Be polite to Tabroom servers between uncached fetches
+      if (!out.cached && i < urls.length - 1) {
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    } catch (err) {
+      results.push({ input: raw, ok: false, error: err.message });
+    }
+  }
+
+  res.json({
+    ok: true,
+    results,
+    tournaments: listTournaments(),
+    summary: getDatabaseSummary(),
+  });
+});
+
+app.delete('/api/tournaments/:tournId', (req, res) => {
+  const tournId = Number(req.params.tournId);
+  if (!Number.isFinite(tournId)) {
+    return res.status(400).json({ ok: false, error: 'Invalid tournId' });
+  }
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM ballots WHERE tourn_id = ?').run(tournId);
+    db.prepare('DELETE FROM judges WHERE tourn_id = ?').run(tournId);
+    db.prepare('DELETE FROM entries WHERE tourn_id = ?').run(tournId);
+    db.prepare('DELETE FROM events WHERE tourn_id = ?').run(tournId);
+    db.prepare('DELETE FROM tournaments WHERE tourn_id = ?').run(tournId);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+  res.json({ ok: true, summary: getDatabaseSummary() });
+});
+
+app.get('/api/tournaments/:tournId/report', (req, res) => {
+  const tournId = Number(req.params.tournId);
+  const eventId = req.query.eventId ? Number(req.query.eventId) : null;
+  const eventFamily = req.query.eventFamily ? String(req.query.eventFamily) : null;
+
+  const report = getTournamentReport(tournId, { eventId, eventFamily });
+  if (!report) {
+    return res.status(404).json({ ok: false, error: `Tournament #${tournId} has not been ingested yet.` });
+  }
+  res.json(report);
+});
+
+app.post('/api/tournaments/:tournId/prep-brief', (req, res) => {
+  try {
+    const tournId = Number(req.params.tournId);
+    const { ourTeamKey, opponentTeamKey, judgeKey } = req.body || {};
+    const brief = generatePrepBrief({ tournId, ourTeamKey, opponentTeamKey, judgeKey });
+    res.json({ ok: true, brief });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/tournaments/:tournId/export', (req, res) => {
+  const tournId = Number(req.params.tournId);
+  const eventId = req.query.eventId ? Number(req.query.eventId) : null;
+  const eventFamily = req.query.eventFamily ? String(req.query.eventFamily) : null;
+  const report = getTournamentReport(tournId, { eventId, eventFamily });
+  if (!report) {
+    return res.status(404).send('Tournament not found');
+  }
+  const md = buildMarkdownExport(report);
+  res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="tabroom-scout-${tournId}.md"`);
+  res.send(md);
+});
+
+app.get('/api/discover', async (_req, res) => {
+  try {
+    const items = await discoverTabroomTournaments();
+    res.json({ ok: true, items });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Serve built frontend in production
+const distDir = path.resolve(__dirname, '../dist');
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.get('*', (_req, res) => {
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Tabroom Scout API listening on http://127.0.0.1:${PORT}`);
+});
