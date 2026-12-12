@@ -68,10 +68,6 @@ export default function App() {
 
   async function runAutoScout() {
     if (!selectedTournId) return;
-    if (!caselistStatus.configured) {
-      setShowCaselistModal(true);
-      return;
-    }
     setAutoScouting(true);
     setError('');
     setNotice('');
@@ -84,20 +80,20 @@ export default function App() {
         body: JSON.stringify({
           eventId: eventId ? Number(eventId) : null,
           eventFamily: eventFamily !== 'ALL' ? eventFamily : null,
-          teamLimit: 25,
+          teamLimit: 15,
           maxPastTourns: 8,
         }),
       });
       const data = await res.json();
       if (!data.ok) {
-        if (data.needs_caselist) setShowCaselistModal(true);
         throw new Error(data.error || 'Auto-scout failed.');
       }
       await loadTournaments(selectedTournId);
       await loadReport(selectedTournId, eventFamily, eventId);
       const pastNames = (data.past_tournaments_crawled || []).map((p) => p.name).slice(0, 4).join(', ');
+      const clPart = data.caselist_matched > 0 ? ` + matched ${data.caselist_matched} OpenCaselist wikis` : '';
       setNotice(
-        `Auto-Scout complete! Matched ${data.caselist_matched} OpenCaselist wikis (${data.caselist_rounds} disclosed rounds) and crawled ${data.past_tournaments_crawled.length} past circuit tournament(s)${pastNames ? ` (${pastNames}${data.past_tournaments_crawled.length > 4 ? '…' : ''})` : ''}. Now tracking ${data.summary.scouted_entries}/${data.summary.total_entries} teams and ${data.summary.scouted_judges}/${data.summary.total_judges} judges with W–L & verdict history!`
+        `Auto-Scout complete! Crawled ${data.past_tournaments_crawled.length} past circuit tournament(s)${pastNames ? ` (${pastNames}${data.past_tournaments_crawled.length > 4 ? '…' : ''})` : ''}${clPart}. Now showing past records for ${data.summary.scouted_entries}/${data.summary.total_entries} teams and ${data.summary.scouted_judges}/${data.summary.total_judges} judges!`
       );
     } catch (err) {
       setError(err.message);

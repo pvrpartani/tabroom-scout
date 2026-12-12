@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import db from './db.js';
-import { parseTabroomInput, ingestTournament, discoverTabroomTournaments } from './tabroom.js';
+import { parseTabroomInput, ingestTournament, discoverTabroomTournaments, FALL_2026_CIRCUIT_IDS } from './tabroom.js';
 import {
   getDatabaseSummary,
   listTournaments,
@@ -490,53 +490,69 @@ app.post('/api/tournaments/:tournId/ai/frontline', async (req, res) => {
 
 /**
  * 1-Click Auto-Scout for a selected tournament:
- * 1. Scans the selected tournament's teams on OpenCaselist (cases + past Tabroom tourn_ids)
- * 2. Automatically ingests the top shared past Tabroom tournaments into SQLite
- * 3. Returns updated scouting coverage (W/L, Aff/Neg, judge verdicts, disclosed cases)
+ * 1. Crawls verified Fall 2026 circuit tournaments from Tabroom (no login required) to populate W/L, Aff/Neg, speaker points, and judge histories
+ * 2. If OpenCaselist is connected, also scans top teams on OpenCaselist for disclosed cases & any extra past tourn_ids
+ * 3. Recomputes the full report for the selected tournament
  */
 app.post('/api/tournaments/:tournId/auto-scout', async (req, res) => {
   try {
     const tournId = Number(req.params.tournId);
-    const { eventId = null, eventFamily = null, teamLimit = 25, maxPastTourns = 8 } = req.body || {};
+    const { eventId = null, eventFamily = null, teamLimit = 15, maxPastTourns = 8 } = req.body || {};
     const report = getTournamentReport(tournId, { eventId, eventFamily });
     if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
 
     const token = resolveCaselistToken(req);
-    if (!token) {
-      return res.status(400).json({
-        ok: false,
-        needs_caselist: true,
-        error: 'Sign into OpenCaselist (top bar) so Tabroom Scout can automatically discover each team’s past tournaments, W–L records, judge histories, and disclosed cases.',
-      });
+    let clSummary = { scanned: 0, matched: 0, total_rounds: 0, total_cites: 0, discovered_tourn_ids: [] };
+
+    // 1. If OpenCaselist is connected, scan top teams for disclosed cases & any linked past tourn_ids
+    if (token) {
+      try {
+        clSummary = await bulkFetchTournamentCases({
+          token,
+          tournament: report.tournament,
+          teams: report.teams,
+          limit: Math.min(Number(teamLimit) || 15, 25),
+        });
+      } catch {
+        // Don't fail the entire auto-scout if OpenCaselist hiccups; still crawl Tabroom circuit history
+      }
     }
 
-    // 1. Scan teams on OpenCaselist to get disclosed cases + past Tabroom tourn_ids
-    const clSummary = await bulkFetchTournamentCases({
-      token,
-      tournament: report.tournament,
-      teams: report.teams,
-      limit: Math.min(Number(teamLimit) || 25, 30),
-    });
+    // 2. Build deduplicated list of past Tabroom tournaments to crawl:
+    //    OpenCaselist-discovered tourn_ids first, then verified Fall 2026 circuit tournaments
+    const candidateIds = [];
+    const seen = new Set([tournId]);
+    for (const item of clSummary.discovered_tourn_ids || []) {
+      const id = Number(item.tourn_id);
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        candidateIds.push(id);
+      }
+    }
+    for (const id of FALL_2026_CIRCUIT_IDS) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        candidateIds.push(id);
+      }
+    }
 
-    // 2. Auto-crawl the most-shared past Tabroom tournaments from those teams' histories
-    const pastToCrawl = (clSummary.discovered_tourn_ids || []).slice(0, Math.min(Number(maxPastTourns) || 8, 12));
+    const pastToCrawl = candidateIds.slice(0, Math.min(Number(maxPastTourns) || 8, 10));
     const crawledPast = [];
     for (let i = 0; i < pastToCrawl.length; i++) {
-      const { tourn_id: pastId, team_count } = pastToCrawl[i];
+      const pastId = pastToCrawl[i];
       try {
         const out = await ingestTournament(pastId, null, false);
         crawledPast.push({
           tourn_id: pastId,
           name: out.tournament.name,
           ballot_count: out.tournament.ballot_count,
-          shared_teams: team_count,
           cached: out.cached,
         });
         if (!out.cached && i < pastToCrawl.length - 1) {
-          await new Promise((r) => setTimeout(r, 450));
+          await new Promise((r) => setTimeout(r, 250));
         }
       } catch {
-        // Skip private or unavailable past tournaments gracefully
+        // Skip unavailable past tournaments gracefully
       }
     }
 
