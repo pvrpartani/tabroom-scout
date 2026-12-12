@@ -336,13 +336,34 @@ export default function App() {
       {/* Sticky Top Command Bar */}
       <header className="topbar">
         <div className="topbar-inner">
-          <div className="brand">
-            <div className="brand-mark">TS</div>
-            <div>
+          <button
+            type="button"
+            className="brand brand-btn"
+            onClick={() => {
+              setSelectedTournId(null);
+              setReport(null);
+              setUrlInput('');
+              setSearch('');
+              setEventFamily('ALL');
+              setEventId('');
+              setHistoryFormat('ALL');
+              setActiveTab('teams');
+              setError('');
+              setNotice('');
+              setAiOverview('');
+              setAiOverviewMeta(null);
+              setAiOverviewError('');
+              setSelectedTeam(null);
+              setSelectedJudge(null);
+            }}
+            title="Start afresh"
+          >
+            <div className="brand-mark">TBS</div>
+            <div style={{ textAlign: 'left' }}>
               <div className="brand-title">Tabroom Scout</div>
               <div className="brand-sub">High School Debate &amp; Judge Intelligence</div>
             </div>
-          </div>
+          </button>
 
           <form className="ingest-form" onSubmit={handleIngest}>
             <input

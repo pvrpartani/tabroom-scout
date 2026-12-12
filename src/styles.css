@@ -80,16 +80,31 @@ button, input, select, textarea {
   gap: 12px;
 }
 
+.brand-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 10px;
+  transition: opacity 0.15s;
+}
+
+.brand-btn:hover {
+  opacity: 0.85;
+}
+
 .brand-mark {
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   border-radius: 9px;
   background: var(--navy);
   color: #fff;
   display: grid;
   place-items: center;
   font-family: var(--font-serif);
-  font-size: 20px;
+  font-weight: 700;
+  font-size: 15px;
   letter-spacing: -0.02em;
   flex-shrink: 0;
 }
