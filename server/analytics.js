@@ -464,6 +464,21 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
       biasSeverity = 'neutral';
     }
 
+    let archetype = 'Likely Parent / New';
+    if (roundGroups.size >= 3) {
+      if (squirrelRate != null && squirrelRate >= 35 && panelRounds >= 2) {
+        archetype = 'High Squirrel / Wildcard';
+      } else if (biasSeverity === 'aff') {
+        archetype = 'Aff/Pro Leaning';
+      } else if (biasSeverity === 'neg') {
+        archetype = 'Neg/Con Leaning';
+      } else if (roundGroups.size >= 8) {
+        archetype = 'Experienced Balanced';
+      } else {
+        archetype = 'Moderate Experience';
+      }
+    }
+
     return {
       judge_id: j.judge_id,
       judge_key: j.judge_key,
@@ -481,6 +496,7 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
       neg_pct: negPct,
       bias_label: biasLabel,
       bias_severity: biasSeverity,
+      archetype,
       panel_rounds: panelRounds,
       squirrel_rate: squirrelRate,
       avg_speaker_points: allPts.length > 0 ? round1(allPts.reduce((a, b) => a + b, 0) / allPts.length) : null,
@@ -500,6 +516,12 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
     if (b.rounds_judged !== a.rounds_judged) return b.rounds_judged - a.rounds_judged;
     return a.full_name.localeCompare(b.full_name);
   });
+
+  // Judge pool archetype breakdown
+  const archetypeCounts = {};
+  for (const j of judges) {
+    archetypeCounts[j.archetype] = (archetypeCounts[j.archetype] || 0) + 1;
+  }
 
   // School power summary
   const schoolAgg = new Map();
@@ -571,7 +593,9 @@ export function getTournamentReport(tournId, { eventId = null, eventFamily = nul
     },
     teams,
     judges,
+    judge_archetypes: archetypeCounts,
     top_schools: topSchools,
+    all_schools: [...schoolAgg.keys()].sort(),
     topic_breakdown: topicBreakdown,
     db_summary: getDatabaseSummary(),
   };

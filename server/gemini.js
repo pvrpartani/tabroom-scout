@@ -322,3 +322,103 @@ Provide a sharp, ready-to-read pre-round card with:
 
   return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
 }
+
+export async function analyzeCaseMetaWithGemini({ apiKey, model, tournament, cachedCases = [], teams = [], forceRefresh = false }) {
+  const teamByKey = new Map(teams.map((t) => [t.team_key, t]));
+  const compactCases = cachedCases.slice(0, 25).map((c) => {
+    const t = teamByKey.get(c.team_key);
+    return {
+      team: t ? `${t.entry_name} (${t.school_name}, #${t.rank}, ${t.wins}-${t.losses})` : c.team_display,
+      event: t?.event_family || c.caselist_slug,
+      rounds: (c.rounds || []).slice(0, 6).map((r) => ({ side: r.side, tourn: r.tournament, report: String(r.report || '').slice(0, 220) })),
+      cites: (c.cites || []).slice(0, 5).map((ct) => ({ title: ct.title, excerpt: String(ct.cites || '').slice(0, 220) })),
+    };
+  });
+
+  const cacheKey = `casemeta:${tournament.tourn_id}:${compactCases.length}:${compactCases.map((c) => c.rounds.length).join(',')}`;
+
+  const prompt = `Analyze the disclosed OpenCaselist cases across the field at ${tournament.name} and produce a Tournament Case Meta Map & Master Blockfile Checklist for students.
+
+TOURNAMENT: ${tournament.name} (${tournament.start_date})
+TEAMS WITH DISCLOSED CASES (${compactCases.length}):
+${JSON.stringify(compactCases)}
+
+Provide these exact sections:
+### 1. Dominant Aff / Pro Cases in This Field
+Cluster the most common Affirmative/Pro cases, plans, frameworks, and contentions being run, naming which specific teams run each.
+### 2. Dominant Neg / Con Strategies
+Cluster the most common Negative/Con arguments (Disads, Counterplans, Kritiks, Theory, Frameworks, Contentions) and which teams rely on them.
+### 3. Progressive vs. Traditional Meta Split
+Assess how technical/progressive vs. traditional/lay the field's disclosed arguments are.
+### 4. Master Blockfile Research Checklist (Top 6 Blocks to Write Before Friday)
+Give a concrete checklist of the 6 highest-ROI frontline blocks the team should split up and write before Round 1.`;
+
+  return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
+}
+
+export async function analyzePrefSheetWithGemini({ apiKey, model, tournament, judges = [], teamStyle = 'Balanced', ourSchool = '', forceRefresh = false }) {
+  const eligibleJudges = judges
+    .filter((j) => !ourSchool || j.school_name.toLowerCase() !== ourSchool.toLowerCase())
+    .slice(0, 45)
+    .map((j) => ({
+      name: j.full_name,
+      school: j.school_name,
+      pool: j.category_name,
+      archetype: j.archetype,
+      rounds: j.rounds_judged,
+      aff_pct: j.aff_pct,
+      neg_pct: j.neg_pct,
+      squirrel_pct: j.squirrel_rate,
+      avg_pts: j.avg_speaker_points,
+    }));
+
+  const cacheKey = `prefsheet:${tournament.tourn_id}:${teamStyle}:${ourSchool || 'all'}:${eligibleJudges.length}`;
+
+  const prompt = `Build a Judge Pool Strategy & Pref/Strike Sheet for ${tournament.name}.
+
+OUR TEAM STYLE: ${teamStyle}
+OUR SCHOOL (excluded from prefs): ${ourSchool || 'Not specified'}
+JUDGE POOL (${eligibleJudges.length} judges shown):
+${JSON.stringify(eligibleJudges)}
+
+Provide these exact sections:
+### 1. Judge Pool Profile & Key Risks
+Summarize the balance of experienced circuit judges vs. likely parent/new judges, overall Aff/Neg skew, and squirrel risks.
+### 2. Top Pref Targets (Tier 1 — Must-Pref Judges)
+Name specific judges from the list who best fit a "${teamStyle}" team and explain why based on their voting stats and speaker points.
+### 3. Strike / Bottom-Pref Candidates
+Name specific judges who pose the highest risk (heavy opposite-side bias, high squirrel rate, or harsh speaker points) and explain why.
+### 4. Adaptation Rules for Unscouted / Parent Judges
+Give 3 crisp rules for adapting when students draw one of the unscouted/new judges in this pool.`;
+
+  return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
+}
+
+export async function generateFrontlineBlocksWithGemini({ apiKey, model, tournament, team, caselistData = null, topicLabel = '', topicResolution = '', forceRefresh = false }) {
+  const hasCases = Boolean(caselistData?.found && (caselistData.rounds?.length || caselistData.cites?.length));
+  const cacheKey = `frontline:${tournament.tourn_id}:${team.team_key}:cl=${hasCases ? caselistData.rounds.length + '-' + caselistData.cites.length : 0}`;
+
+  const caseDetails = hasCases
+    ? `DISCLOSED OPENCASELIST ROUNDS: ${JSON.stringify((caselistData.rounds || []).slice(0, 12))}
+DISCLOSED CASE TITLES & CITES: ${JSON.stringify((caselistData.cites || []).slice(0, 10).map((c) => ({ title: c.title, excerpt: String(c.cites || '').slice(0, 500) })))}`
+    : 'No OpenCaselist cases linked yet—base frontline prep on their event format, active topic resolution, and side win/loss profile.';
+
+  const prompt = `Draft a tournament-ready Frontline Block & Cross-Ex Attack Sheet against ${team.entry_name} (${team.school_name}) for ${tournament.name}.
+
+EVENT: ${team.event_name} (${team.event_family})
+ACTIVE TOPIC: ${topicLabel || 'Current Season Topic'} — ${topicResolution || ''}
+OPPONENT STATS: Rank #${team.rank}, ${team.wins}-${team.losses} (${team.win_rate ?? 'N/A'}%), Aff ${team.aff_win_rate ?? 'N/A'}% / Neg ${team.neg_win_rate ?? 'N/A'}%, Avg Speaks ${team.avg_speaker_points ?? 'N/A'}
+${caseDetails}
+
+Produce a sharp, practical student prep sheet with:
+### 1. Frontline Responses to Their Aff / Pro Case
+3–4 crisp frontline arguments (claim + warrant + weighing/impact turn) directly targeting their disclosed Aff/Pro case or typical high-level Aff on this topic.
+### 2. Frontline Responses to Their Neg / Con Strategy
+3–4 crisp responses/blocks targeting their disclosed Neg/Con arguments (or common Neg answers they run).
+### 3. Impact Calculus & Weighing Angles
+How to frame the round in rebuttals to beat their core offense.
+### 4. 5 Sharp Cross-Ex / Crossfire Trap Questions
+Exact questions designed to expose gaps in their link chain, evidence, or framing.`;
+
+  return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
+}

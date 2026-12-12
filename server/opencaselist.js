@@ -344,3 +344,75 @@ export function getCachedTeamCases(teamKey) {
     return null;
   }
 }
+
+export function getCachedCasesForTeams(teamKeys = []) {
+  if (!teamKeys.length) return [];
+  const results = [];
+  const stmt = db.prepare('SELECT team_key, payload_json FROM caselist_cache WHERE team_key = ?');
+  for (const tk of teamKeys) {
+    const row = stmt.get(tk);
+    if (!row) continue;
+    try {
+      const parsed = JSON.parse(row.payload_json);
+      if (parsed?.found) results.push({ team_key: tk, ...parsed });
+    } catch {
+      // ignore
+    }
+  }
+  return results;
+}
+
+/**
+ * Bulk-scan OpenCaselist for top N LD/PF/CX teams in a tournament (polite 250ms pacing)
+ */
+export async function bulkFetchTournamentCases({ token, tournament, teams, limit = 20, forceRefresh = false }) {
+  const eligible = (teams || []).filter((t) => ['LD', 'PF', 'CX'].includes(t.event_family)).slice(0, Math.min(limit, 30));
+  const summary = { scanned: 0, matched: 0, cached_hits: 0, total_rounds: 0, total_cites: 0, items: [] };
+
+  for (let i = 0; i < eligible.length; i++) {
+    const team = eligible[i];
+    summary.scanned += 1;
+    try {
+      const data = await fetchTeamCasesFromOpenCaselist({
+        token,
+        teamKey: team.team_key,
+        entryName: team.entry_name,
+        schoolName: team.school_name,
+        studentIds: team.student_ids,
+        studentNames: team.student_names,
+        eventFamily: team.event_family,
+        tournDate: tournament.start_date,
+        forceRefresh,
+      });
+      if (data.cached) summary.cached_hits += 1;
+      if (data.found) {
+        summary.matched += 1;
+        summary.total_rounds += data.rounds?.length || 0;
+        summary.total_cites += data.cites?.length || 0;
+        summary.items.push({
+          team_key: team.team_key,
+          entry_name: team.entry_name,
+          school_name: team.school_name,
+          event_family: team.event_family,
+          rank: team.rank,
+          caselist_slug: data.caselist_slug,
+          wiki_url: data.wiki_url,
+          rounds_count: data.rounds?.length || 0,
+          cites_count: data.cites?.length || 0,
+          rounds: (data.rounds || []).slice(0, 6),
+          cites: (data.cites || []).slice(0, 5),
+        });
+      }
+      if (!data.cached && i < eligible.length - 1) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    } catch (err) {
+      // Stop early on auth failure so user knows to re-login
+      if (String(err.message || '').toLowerCase().includes('unauthorized') || String(err.message || '').toLowerCase().includes('expired')) {
+        throw err;
+      }
+    }
+  }
+
+  return summary;
+}

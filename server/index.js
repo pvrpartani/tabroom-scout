@@ -20,6 +20,9 @@ import {
   analyzeTeamWithGemini,
   analyzeJudgeWithGemini,
   analyzePrepBriefWithGemini,
+  analyzeCaseMetaWithGemini,
+  analyzePrefSheetWithGemini,
+  generateFrontlineBlocksWithGemini,
 } from './gemini.js';
 import {
   resolveCaselistToken,
@@ -27,6 +30,8 @@ import {
   loginOpenCaselist,
   fetchTeamCasesFromOpenCaselist,
   getCachedTeamCases,
+  getCachedCasesForTeams,
+  bulkFetchTournamentCases,
 } from './opencaselist.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -326,6 +331,125 @@ app.post('/api/tournaments/:tournId/caselist/team', async (req, res) => {
       forceRefresh: Boolean(forceRefresh),
     });
     res.json({ ok: true, caselist: data });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/tournaments/:tournId/caselist/bulk', async (req, res) => {
+  try {
+    const tournId = Number(req.params.tournId);
+    const { eventId = null, eventFamily = null, limit = 20, forceRefresh = false } = req.body || {};
+    const report = getTournamentReport(tournId, { eventId, eventFamily });
+    if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
+
+    const token = resolveCaselistToken(req);
+    const summary = await bulkFetchTournamentCases({
+      token,
+      tournament: report.tournament,
+      teams: report.teams,
+      limit: Number(limit) || 20,
+      forceRefresh: Boolean(forceRefresh),
+    });
+    res.json({ ok: true, summary });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/tournaments/:tournId/ai/case-meta', async (req, res) => {
+  try {
+    const tournId = Number(req.params.tournId);
+    const { eventId = null, eventFamily = null, forceRefresh = false } = req.body || {};
+    const report = getTournamentReport(tournId, { eventId, eventFamily });
+    if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
+
+    const cachedCases = getCachedCasesForTeams(report.teams.map((t) => t.team_key));
+    if (cachedCases.length === 0) {
+      return res.status(400).json({
+        ok: false,
+        error: 'No OpenCaselist cases loaded for this tournament yet. Click "Scan Top Teams on OpenCaselist" first.',
+      });
+    }
+
+    const apiKey = resolveApiKey(req);
+    const model = resolveModel(req);
+    const result = await analyzeCaseMetaWithGemini({
+      apiKey,
+      model,
+      tournament: report.tournament,
+      cachedCases,
+      teams: report.teams,
+      forceRefresh: Boolean(forceRefresh),
+    });
+    res.json({ ok: true, cases_count: cachedCases.length, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/tournaments/:tournId/ai/pref-sheet', async (req, res) => {
+  try {
+    const tournId = Number(req.params.tournId);
+    const { teamStyle = 'Balanced', ourSchool = '', forceRefresh = false } = req.body || {};
+    const report = getTournamentReport(tournId);
+    if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
+
+    const apiKey = resolveApiKey(req);
+    const model = resolveModel(req);
+    const result = await analyzePrefSheetWithGemini({
+      apiKey,
+      model,
+      tournament: report.tournament,
+      judges: report.judges,
+      teamStyle,
+      ourSchool,
+      forceRefresh: Boolean(forceRefresh),
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/tournaments/:tournId/ai/frontline', async (req, res) => {
+  try {
+    const tournId = Number(req.params.tournId);
+    const { teamKey, forceRefresh = false } = req.body || {};
+    const report = getTournamentReport(tournId);
+    if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
+    const team = report.teams.find((t) => t.team_key === teamKey);
+    if (!team) return res.status(404).json({ ok: false, error: 'Team not found in this tournament.' });
+
+    let caselistData = getCachedTeamCases(team.team_key);
+    const clToken = resolveCaselistToken(req);
+    if (!caselistData && clToken && ['LD', 'PF', 'CX'].includes(team.event_family)) {
+      caselistData = await fetchTeamCasesFromOpenCaselist({
+        token: clToken,
+        teamKey: team.team_key,
+        entryName: team.entry_name,
+        schoolName: team.school_name,
+        studentIds: team.student_ids,
+        studentNames: team.student_names,
+        eventFamily: team.event_family,
+        tournDate: report.tournament.start_date,
+      }).catch(() => null);
+    }
+
+    const ev = report.events.find((e) => e.event_id === team.event_id);
+    const apiKey = resolveApiKey(req);
+    const model = resolveModel(req);
+    const result = await generateFrontlineBlocksWithGemini({
+      apiKey,
+      model,
+      tournament: report.tournament,
+      team,
+      caselistData,
+      topicLabel: ev?.topic_label || '',
+      topicResolution: ev?.topic_resolution || '',
+      forceRefresh: Boolean(forceRefresh),
+    });
+    res.json({ ok: true, used_caselist: Boolean(caselistData?.found), ...result });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }

@@ -22,12 +22,20 @@ export default function TeamDrawer({
   const [clLoading, setClLoading] = useState(false);
   const [clError, setClError] = useState('');
 
+  const [flContent, setFlContent] = useState('');
+  const [flMeta, setFlMeta] = useState(null);
+  const [flLoading, setFlLoading] = useState(false);
+  const [flError, setFlError] = useState('');
+
   useEffect(() => {
     setAiContent('');
     setAiMeta(null);
     setAiError('');
     setClData(null);
     setClError('');
+    setFlContent('');
+    setFlMeta(null);
+    setFlError('');
   }, [team?.team_key]);
 
   if (!team) return null;
@@ -91,6 +99,33 @@ export default function TeamDrawer({
     }
   }
 
+  async function runFrontline(forceRefresh = false) {
+    setFlLoading(true);
+    setFlError('');
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (geminiApiKey) headers['x-gemini-api-key'] = geminiApiKey;
+      if (geminiModel) headers['x-gemini-model'] = geminiModel;
+      if (caselistToken) headers['x-caselist-token'] = caselistToken;
+      const res = await fetch(`/api/tournaments/${tournId}/ai/frontline`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ teamKey: team.team_key, forceRefresh }),
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        if ((data.error || '').toLowerCase().includes('api key')) onNeedKey?.();
+        throw new Error(data.error || 'Frontline block generation failed.');
+      }
+      setFlContent(data.content);
+      setFlMeta({ model: data.model, cached: data.cached, used_caselist: data.used_caselist });
+    } catch (err) {
+      setFlError(err.message);
+    } finally {
+      setFlLoading(false);
+    }
+  }
+
   return (
     <div className="overlay" onClick={onClose}>
       <div className="drawer" onClick={(e) => e.stopPropagation()}>
@@ -112,36 +147,49 @@ export default function TeamDrawer({
         </div>
 
         <div className="drawer-body">
-          {/* Gemini AI Team Scouting Panel */}
+          {/* Gemini AI Team Scouting & Frontline Panel */}
           <div className="ai-panel">
             <div className="ai-panel-header">
               <div className="ai-panel-title">
-                <Sparkles size={15} /> Gemini AI — How to Beat {team.entry_name}
+                <Sparkles size={15} /> Gemini AI — Scout &amp; Frontline Blocks
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                {aiContent && (
-                  <button className="btn btn-secondary btn-sm" onClick={() => runAiScout(true)} disabled={aiLoading}>
-                    <RefreshCw size={12} className={aiLoading ? 'spin' : ''} /> Regenerate
-                  </button>
-                )}
-                {!aiContent && (
-                  <button className="btn btn-primary btn-sm" onClick={() => runAiScout(false)} disabled={aiLoading}>
-                    {aiLoading ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
-                    {aiLoading ? 'Analyzing...' : 'Generate AI Scout Report'}
-                  </button>
-                )}
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button className="btn btn-primary btn-sm" onClick={() => runAiScout(Boolean(aiContent))} disabled={aiLoading}>
+                  {aiLoading ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+                  {aiLoading ? 'Scouting...' : aiContent ? 'Refresh Scout' : 'AI Scout Report'}
+                </button>
+                <button className="btn btn-secondary btn-sm" onClick={() => runFrontline(Boolean(flContent))} disabled={flLoading}>
+                  {flLoading ? <Loader2 size={13} className="spin" /> : <FileText size={13} />}
+                  {flLoading ? 'Drafting...' : flContent ? 'Refresh Blocks' : 'Draft Frontline & Cross-Ex'}
+                </button>
               </div>
             </div>
             {(aiError || aiContent) && (
-              <div className="ai-panel-body">
+              <div className="ai-panel-body" style={{ borderBottom: flContent || flError ? '1px solid var(--border)' : 'none' }}>
                 {aiError && <div className="alert alert-error" style={{ marginBottom: 0 }}>{aiError}</div>}
                 {aiContent && (
                   <>
                     <AiMarkdown content={aiContent} />
                     {aiMeta && (
                       <div className="sub-cell mono" style={{ marginTop: 10 }}>
-                        Powered by {aiMeta.model} {aiMeta.cached ? '· cached' : '· live'}
+                        Scout Report · {aiMeta.model} {aiMeta.cached ? '· cached' : '· live'}
                         {aiMeta.used_caselist ? ' · enriched with OpenCaselist cases' : ''}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+            {(flError || flContent) && (
+              <div className="ai-panel-body">
+                {flError && <div className="alert alert-error" style={{ marginBottom: 0 }}>{flError}</div>}
+                {flContent && (
+                  <>
+                    <AiMarkdown content={flContent} />
+                    {flMeta && (
+                      <div className="sub-cell mono" style={{ marginTop: 10 }}>
+                        Frontline &amp; Cross-Ex Sheet · {flMeta.model} {flMeta.cached ? '· cached' : '· live'}
+                        {flMeta.used_caselist ? ' · targeted to OpenCaselist cases' : ''}
                       </div>
                     )}
                   </>

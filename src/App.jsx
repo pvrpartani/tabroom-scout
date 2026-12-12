@@ -15,10 +15,12 @@ import {
   ArrowUpDown,
   Sparkles,
   FileText,
+  Target,
 } from 'lucide-react';
 import TeamDrawer from './components/TeamDrawer.jsx';
 import JudgeDrawer from './components/JudgeDrawer.jsx';
 import PrepBriefTab from './components/PrepBriefTab.jsx';
+import PrepHubTab from './components/PrepHubTab.jsx';
 import BatchModal from './components/BatchModal.jsx';
 import AiMarkdown from './components/AiMarkdown.jsx';
 import AiKeyModal from './components/AiKeyModal.jsx';
@@ -594,10 +596,16 @@ export default function App() {
                   <BookOpen size={14} /> Topics &amp; Schools
                 </button>
                 <button
+                  className={`tab-btn ${activeTab === 'hub' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('hub')}
+                >
+                  <Target size={14} /> Student Prep Hub
+                </button>
+                <button
                   className={`tab-btn ${activeTab === 'prep' ? 'active' : ''}`}
                   onClick={() => setActiveTab('prep')}
                 >
-                  <Swords size={14} /> Prep Brief
+                  <Swords size={14} /> Matchup Brief
                 </button>
               </div>
 
@@ -926,7 +934,24 @@ export default function App() {
               </div>
             )}
 
-            {/* TAB 4: PRE-ROUND PREP BRIEF */}
+            {/* TAB 4: STUDENT PREP HUB */}
+            {activeTab === 'hub' && (
+              <PrepHubTab
+                report={report}
+                eventId={eventId}
+                eventFamily={eventFamily}
+                geminiApiKey={geminiApiKey}
+                geminiModel={geminiModel}
+                caselistToken={caselistToken}
+                caselistConnected={caselistStatus.configured}
+                onNeedKey={() => setShowAiModal(true)}
+                onNeedCaselist={() => setShowCaselistModal(true)}
+                onSelectTeam={(t) => setSelectedTeam(t)}
+                onSelectJudge={(j) => setSelectedJudge(j)}
+              />
+            )}
+
+            {/* TAB 5: PRE-ROUND MATCHUP BRIEF */}
             {activeTab === 'prep' && (
               <PrepBriefTab
                 tournId={report.tournament.tourn_id}
