@@ -161,6 +161,7 @@ export default function App() {
           eventId: eventId ? Number(eventId) : null,
           eventFamily: eventFamily !== 'ALL' ? eventFamily : null,
           historyFormat,
+          search: search.trim(),
           forceRefresh,
         }),
       });
@@ -601,6 +602,8 @@ export default function App() {
                       : eventFamily !== 'ALL'
                       ? `${eventFamily} Only`
                       : 'All Debate'}
+                    {historyFormat !== 'ALL' ? ` · ${historyFormat} Hist` : ''}
+                    {search.trim() ? ` · "${search.trim()}" (${filteredTeams.length})` : ` (${filteredTeams.length})`}
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>

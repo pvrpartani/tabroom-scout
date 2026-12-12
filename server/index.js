@@ -178,13 +178,28 @@ app.get('/api/ai/status', (req, res) => {
 app.post('/api/tournaments/:tournId/ai/overview', async (req, res) => {
   try {
     const tournId = Number(req.params.tournId);
-    const { eventId = null, eventFamily = null, historyFormat = 'ALL', forceRefresh = false } = req.body || {};
+    const { eventId = null, eventFamily = null, historyFormat = 'ALL', search = '', forceRefresh = false } = req.body || {};
     const report = getTournamentReport(tournId, { eventId, eventFamily, historyFormat });
     if (!report) return res.status(404).json({ ok: false, error: `Tournament #${tournId} not found.` });
 
+    const q = String(search || '').trim().toLowerCase();
+    if (q) {
+      report.teams = report.teams.filter(
+        (t) =>
+          t.entry_name.toLowerCase().includes(q) ||
+          t.school_name.toLowerCase().includes(q) ||
+          (t.entry_code || '').toLowerCase().includes(q) ||
+          (t.event_name || '').toLowerCase().includes(q)
+      );
+      report.summary.total_entries = report.teams.length;
+      report.summary.scouted_entries = report.teams.filter((t) => t.total_rounds > 0).length;
+    }
+
     const selectedEv = eventId ? report.events.find((e) => e.event_id === Number(eventId)) : null;
     const baseScope = selectedEv ? selectedEv.name : eventFamily && eventFamily !== 'ALL' ? `${eventFamily} Debate` : 'All Debate Events';
-    const filterLabel = historyFormat && historyFormat !== 'ALL' ? `${baseScope} (Past History: ${historyFormat} Only)` : `${baseScope} (Past History: All Formats)`;
+    const histPart = historyFormat && historyFormat !== 'ALL' ? `Past: ${historyFormat}` : 'Past: All';
+    const searchPart = q ? ` · Search: "${search.trim()}" (${report.teams.length} teams)` : '';
+    const filterLabel = `${baseScope} (${histPart})${searchPart}`;
 
     const scopedEvents = selectedEv
       ? [selectedEv]
