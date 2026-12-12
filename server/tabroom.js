@@ -551,7 +551,36 @@ export async function ingestTournament(tournId, sourceUrl = null, forceRefresh =
 // Cached discovery list from Tabroom's public homepage
 let discoverCache = { fetchedAt: 0, items: [] };
 
-export async function discoverTabroomTournaments() {
+function parseTabroomDateRange(dateStr, nowDate = new Date()) {
+  const matches = [...String(dateStr || '').matchAll(/(\d{1,2})\/(\d{1,2})/g)];
+  if (matches.length === 0) return { startIso: null, endIso: null };
+
+  const curYear = nowDate.getUTCFullYear();
+  const curMonth = nowDate.getUTCMonth() + 1;
+
+  const toDate = (mStr, dStr) => {
+    const m = parseInt(mStr, 10);
+    const d = parseInt(dStr, 10);
+    let y = curYear;
+    // Handle Dec -> Jan/Feb rollover
+    if (curMonth >= 10 && m <= 3) y = curYear + 1;
+    else if (curMonth <= 2 && m >= 11) y = curYear - 1;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt;
+  };
+
+  const startDt = toDate(matches[0][1], matches[0][2]);
+  const endDt = matches.length > 1 ? toDate(matches[matches.length - 1][1], matches[matches.length - 1][2]) : startDt;
+
+  return {
+    startDate: startDt,
+    endDate: endDt,
+    startIso: startDt.toISOString().slice(0, 10),
+    endIso: endDt.toISOString().slice(0, 10),
+  };
+}
+
+export async function discoverTabroomTournaments(daysAhead = 30) {
   const now = Date.now();
   if (discoverCache.items.length > 0 && now - discoverCache.fetchedAt < 15 * 60 * 1000) {
     return discoverCache.items;
@@ -561,7 +590,11 @@ export async function discoverTabroomTournaments() {
   const items = [];
   const seen = new Set();
 
-  // Match tournament table rows from homepage
+  const today = new Date();
+  const todayUtc = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
+  const cutoffUtc = new Date(todayUtc.getTime() + daysAhead * 24 * 60 * 60 * 1000);
+
+  // Match all tournament table rows from homepage
   const rowRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
   let rowMatch;
   while ((rowMatch = rowRegex.exec(html)) !== null) {
@@ -579,16 +612,26 @@ export async function discoverTabroomTournaments() {
       m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
     );
 
+    const rawDates = tds[0] || '';
+    const parsed = parseTabroomDateRange(rawDates, today);
+    if (parsed.startDate && parsed.endDate) {
+      // Keep tournaments currently running or starting within the next `daysAhead` days
+      if (parsed.endDate < todayUtc) continue;
+      if (parsed.startDate > cutoffUtc) continue;
+    }
+
     items.push({
       tourn_id: tournId,
-      dates: tds[0] || '',
+      dates: rawDates,
+      start_date: parsed.startIso || '',
+      end_date: parsed.endIso || '',
       name,
       location: tds[2] || '',
       url: `https://www.tabroom.com/index/tourn/index.mhtml?tourn_id=${tournId}`,
     });
-
-    if (items.length >= 60) break;
   }
+
+  items.sort((a, b) => (a.start_date || '9999').localeCompare(b.start_date || '9999') || a.name.localeCompare(b.name));
 
   discoverCache = { fetchedAt: now, items };
   return items;

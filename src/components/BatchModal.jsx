@@ -7,6 +7,7 @@ export default function BatchModal({ mode, onClose, onComplete }) {
   const [results, setResults] = useState([]);
   const [discoverItems, setDiscoverItems] = useState([]);
   const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [discoverSearch, setDiscoverSearch] = useState('');
   const [ingestingId, setIngestingId] = useState(null);
 
   useEffect(() => {
@@ -19,6 +20,18 @@ export default function BatchModal({ mode, onClose, onComplete }) {
         .finally(() => setDiscoverLoading(false));
     }
   }, [mode]);
+
+  const filteredDiscover = discoverSearch.trim()
+    ? discoverItems.filter((it) => {
+        const q = discoverSearch.trim().toLowerCase();
+        return (
+          it.name.toLowerCase().includes(q) ||
+          (it.location || '').toLowerCase().includes(q) ||
+          (it.dates || '').toLowerCase().includes(q) ||
+          String(it.tourn_id).includes(q)
+        );
+      })
+    : discoverItems;
 
   async function runBatch() {
     const urls = text
@@ -66,11 +79,11 @@ export default function BatchModal({ mode, onClose, onComplete }) {
       <div className="modal-box" onClick={(e) => e.stopPropagation()}>
         <div className="drawer-header">
           <div>
-            <h2>{mode === 'batch' ? 'Batch Crawl Tabroom Competitions' : 'Discover Live Tabroom Tournaments'}</h2>
+            <h2>{mode === 'batch' ? 'Batch Crawl Tabroom Competitions' : 'Upcoming Tabroom Tournaments (Next 30 Days)'}</h2>
             <div className="sub-cell">
               {mode === 'batch'
                 ? 'Paste multiple past or upcoming Tabroom links (one per line) to build your local circuit scouting database.'
-                : 'Live tournaments from Tabroom.com — click any tournament to ingest its entries, judges, and ballots.'}
+                : `Live calendar from Tabroom.com (${filteredDiscover.length} tournament${filteredDiscover.length === 1 ? '' : 's'} in the next 30 days) — click any to analyze.`}
             </div>
           </div>
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close modal">
@@ -134,10 +147,20 @@ export default function BatchModal({ mode, onClose, onComplete }) {
             </>
           ) : (
             <>
+              <div style={{ marginBottom: 12 }}>
+                <input
+                  type="text"
+                  className="ingest-input"
+                  style={{ width: '100%' }}
+                  placeholder="Filter by tournament name, city/state, date, or ID..."
+                  value={discoverSearch}
+                  onChange={(e) => setDiscoverSearch(e.target.value)}
+                />
+              </div>
               {discoverLoading ? (
                 <div style={{ textAlign: 'center', padding: 40, color: 'var(--ink-muted)' }}>
                   <Loader2 size={22} className="spin" />
-                  <div style={{ marginTop: 8 }}>Fetching live calendar from Tabroom.com...</div>
+                  <div style={{ marginTop: 8 }}>Fetching live 30-day calendar from Tabroom.com...</div>
                 </div>
               ) : (
                 <div className="card">
@@ -151,7 +174,7 @@ export default function BatchModal({ mode, onClose, onComplete }) {
                       </tr>
                     </thead>
                     <tbody>
-                      {discoverItems.map((item) => (
+                      {filteredDiscover.map((item) => (
                         <tr key={item.tourn_id}>
                           <td className="mono" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
                             {item.dates}
@@ -173,6 +196,13 @@ export default function BatchModal({ mode, onClose, onComplete }) {
                           </td>
                         </tr>
                       ))}
+                      {filteredDiscover.length === 0 && (
+                        <tr>
+                          <td colSpan={4} style={{ textAlign: 'center', padding: 28, color: 'var(--ink-muted)' }}>
+                            No upcoming tournaments match &quot;{discoverSearch}&quot;.
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
