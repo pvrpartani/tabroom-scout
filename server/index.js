@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import db from './db.js';
-import { parseTabroomInput, ingestTournament, discoverTabroomTournaments, FALL_2026_CIRCUIT_IDS } from './tabroom.js';
+import { parseTabroomInput, ingestTournament, discoverTabroomTournaments, SEASON_2026_27_IDS, FALL_2026_CIRCUIT_IDS } from './tabroom.js';
 import {
   getDatabaseSummary,
   listTournaments,
@@ -589,6 +589,78 @@ app.post('/api/tournaments/:tournId/auto-scout', async (req, res) => {
     });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+/**
+ * 2026-2027 Season Auto-Sync Status & Chunked Batch Crawler
+ * Allows the frontend to automatically sync all current-season tournaments in small, timeout-safe batches.
+ */
+function getSeasonStatusPayload(skipIds = []) {
+  const skipSet = new Set((skipIds || []).map(Number).filter(Boolean));
+  const rows = db.prepare('SELECT tourn_id FROM tournaments').all();
+  const existing = new Set(rows.map((r) => Number(r.tourn_id)));
+  const ingestedIds = SEASON_2026_27_IDS.filter((id) => existing.has(id));
+  const remainingIds = SEASON_2026_27_IDS.filter((id) => !existing.has(id) && !skipSet.has(id));
+  return {
+    season: '2026–2027',
+    total: SEASON_2026_27_IDS.length,
+    ingested: ingestedIds.length,
+    remaining: remainingIds.length,
+    remaining_ids: remainingIds,
+    done: remainingIds.length === 0,
+  };
+}
+
+app.get('/api/season/status', (_req, res) => {
+  res.json({
+    ok: true,
+    ...getSeasonStatusPayload(),
+    summary: getDatabaseSummary(),
+  });
+});
+
+app.post('/api/season/sync-batch', async (req, res) => {
+  try {
+    const { batchSize = 3, excludeTournId = null, skipIds = [] } = req.body || {};
+    const limit = Math.max(1, Math.min(Number(batchSize) || 3, 6));
+    const skipSet = new Set((skipIds || []).map(Number).filter(Boolean));
+    if (excludeTournId) skipSet.add(Number(excludeTournId));
+
+    const before = getSeasonStatusPayload([...skipSet]);
+    const toCrawl = before.remaining_ids.slice(0, limit);
+    const crawled = [];
+    const failed = [];
+
+    for (let i = 0; i < toCrawl.length; i++) {
+      const tid = toCrawl[i];
+      try {
+        const out = await ingestTournament(tid, null, false);
+        crawled.push({
+          tourn_id: tid,
+          name: out.tournament.name,
+          ballot_count: out.tournament.ballot_count,
+          cached: out.cached,
+        });
+        if (!out.cached && i < toCrawl.length - 1) {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      } catch (err) {
+        failed.push({ tourn_id: tid, error: err.message });
+        skipSet.add(tid);
+      }
+    }
+
+    const after = getSeasonStatusPayload([...skipSet]);
+    res.json({
+      ok: true,
+      ...after,
+      crawled,
+      failed,
+      summary: getDatabaseSummary(),
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || 'Season sync batch failed.' });
   }
 });
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Search,
   RefreshCw,
@@ -67,6 +67,117 @@ export default function App() {
   const [aiOverviewError, setAiOverviewError] = useState('');
   const [autoScouting, setAutoScouting] = useState(false);
 
+  const [seasonSync, setSeasonSync] = useState({
+    running: false,
+    ingested: 0,
+    total: 0,
+    remaining: 0,
+    lastCrawled: '',
+    cancelled: false,
+  });
+  const seasonSyncRunningRef = useRef(false);
+  const seasonSyncCancelRef = useRef(false);
+  const selectedTournIdRef = useRef(selectedTournId);
+  const eventFamilyRef = useRef(eventFamily);
+  const eventIdRef = useRef(eventId);
+  const historyFormatRef = useRef(historyFormat);
+
+  selectedTournIdRef.current = selectedTournId;
+  eventFamilyRef.current = eventFamily;
+  eventIdRef.current = eventId;
+  historyFormatRef.current = historyFormat;
+
+  function cancelSeasonSync() {
+    seasonSyncCancelRef.current = true;
+    setSeasonSync((prev) => ({ ...prev, running: false, cancelled: true }));
+  }
+
+  async function runSeasonSync(excludeId = null, forceResume = false) {
+    if (seasonSyncRunningRef.current) return;
+    if (seasonSyncCancelRef.current && !forceResume) return;
+
+    try {
+      const statusRes = await fetch('/api/season/status');
+      const statusData = await statusRes.json();
+      if (!statusData.ok) return;
+
+      if (statusData.done) {
+        setSeasonSync({
+          running: false,
+          ingested: statusData.ingested,
+          total: statusData.total,
+          remaining: 0,
+          lastCrawled: '',
+          cancelled: false,
+        });
+        return;
+      }
+
+      seasonSyncRunningRef.current = true;
+      seasonSyncCancelRef.current = false;
+      setSeasonSync({
+        running: true,
+        ingested: statusData.ingested,
+        total: statusData.total,
+        remaining: statusData.remaining,
+        lastCrawled: 'Scanning 2026–27 Tabroom season tournaments...',
+        cancelled: false,
+      });
+
+      const failedIds = [];
+      while (!seasonSyncCancelRef.current) {
+        const res = await fetch('/api/season/sync-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            batchSize: 3,
+            excludeTournId: excludeId || selectedTournIdRef.current || null,
+            skipIds: failedIds,
+          }),
+        });
+        const data = await res.json();
+        if (!data.ok) break;
+
+        for (const f of data.failed || []) {
+          if (f.tourn_id) failedIds.push(f.tourn_id);
+        }
+
+        const justCrawled = (data.crawled || []).map((c) => c.name).join(', ');
+        if (data.summary) setDbSummary(data.summary);
+
+        setSeasonSync({
+          running: !data.done && !seasonSyncCancelRef.current,
+          ingested: data.ingested,
+          total: data.total,
+          remaining: data.remaining,
+          lastCrawled: justCrawled || 'Updating season database...',
+          cancelled: seasonSyncCancelRef.current,
+        });
+
+        // Quietly refresh tournament list & active report so W-L, Power, Tier, and Judge Verdicts update live
+        await loadTournaments(selectedTournIdRef.current);
+        if (selectedTournIdRef.current) {
+          await loadReport(
+            selectedTournIdRef.current,
+            eventFamilyRef.current,
+            eventIdRef.current,
+            historyFormatRef.current,
+            true
+          );
+        }
+
+        if (data.done || ((data.crawled || []).length === 0 && (data.failed || []).length === 0)) {
+          break;
+        }
+      }
+    } catch {
+      // Fail quietly so UI remains usable
+    } finally {
+      seasonSyncRunningRef.current = false;
+      setSeasonSync((prev) => ({ ...prev, running: false }));
+    }
+  }
+
   async function runAutoScout() {
     if (!selectedTournId) return;
     setAutoScouting(true);
@@ -90,12 +201,14 @@ export default function App() {
         throw new Error(data.error || 'Auto-scout failed.');
       }
       await loadTournaments(selectedTournId);
-      await loadReport(selectedTournId, eventFamily, eventId);
+      await loadReport(selectedTournId, eventFamily, eventId, historyFormat, true);
       const pastNames = (data.past_tournaments_crawled || []).map((p) => p.name).slice(0, 4).join(', ');
       const clPart = data.caselist_matched > 0 ? ` + matched ${data.caselist_matched} OpenCaselist wikis` : '';
       setNotice(
         `Auto-Scout complete! Crawled ${data.past_tournaments_crawled.length} past circuit tournament(s)${pastNames ? ` (${pastNames}${data.past_tournaments_crawled.length > 4 ? '…' : ''})` : ''}${clPart}. Now showing past records for ${data.summary.scouted_entries}/${data.summary.total_entries} teams and ${data.summary.scouted_judges}/${data.summary.total_judges} judges!`
       );
+      // Also finish syncing any remaining 2026-27 season tournaments in the background
+      runSeasonSync(selectedTournId, true);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -191,13 +304,15 @@ export default function App() {
     }
   }
 
-  async function loadReport(tid, fam = eventFamily, evId = eventId, histFmt = historyFormat) {
+  async function loadReport(tid, fam = eventFamily, evId = eventId, histFmt = historyFormat, quiet = false) {
     if (!tid) return;
-    setLoadingReport(true);
-    setError('');
-    setAiOverview('');
-    setAiOverviewMeta(null);
-    setAiOverviewError('');
+    if (!quiet) {
+      setLoadingReport(true);
+      setError('');
+      setAiOverview('');
+      setAiOverviewMeta(null);
+      setAiOverviewError('');
+    }
     try {
       const qs = new URLSearchParams();
       if (evId) qs.set('eventId', evId);
@@ -209,9 +324,9 @@ export default function App() {
       setReport(data);
       if (data.db_summary) setDbSummary(data.db_summary);
     } catch (err) {
-      setError(err.message);
+      if (!quiet) setError(err.message);
     } finally {
-      setLoadingReport(false);
+      if (!quiet) setLoadingReport(false);
     }
   }
 
@@ -228,6 +343,13 @@ export default function App() {
       setReport(null);
     }
   }, [selectedTournId, eventFamily, eventId, historyFormat]);
+
+  // Automatically scan all current 2026-27 season tournaments by default when viewing a tournament
+  useEffect(() => {
+    if (selectedTournId) {
+      runSeasonSync(selectedTournId, false);
+    }
+  }, [selectedTournId]);
 
   async function handleIngest(e, overrideUrl = null, forceRefresh = false) {
     if (e) e.preventDefault();
@@ -415,6 +537,46 @@ export default function App() {
             <span>{notice}</span>
             <button className="btn btn-ghost btn-sm" onClick={() => setNotice('')}>
               Dismiss
+            </button>
+          </div>
+        )}
+
+        {seasonSync.running && seasonSync.total > 0 && (
+          <div className="alert alert-info" style={{ flexWrap: 'wrap', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: '1 1 320px', minWidth: 0 }}>
+              <Loader2 size={15} className="spin" style={{ flexShrink: 0 }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>
+                  Auto-syncing 2026–27 season history: {seasonSync.ingested} / {seasonSync.total} tournaments
+                </div>
+                <div className="sub-cell" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {seasonSync.lastCrawled ? `Synced: ${seasonSync.lastCrawled}` : 'Scanning past Tabroom records & judge ballots...'}
+                </div>
+                <div style={{ height: 4, background: 'rgba(15, 23, 42, 0.12)', borderRadius: 99, marginTop: 6, overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      height: '100%',
+                      width: `${Math.round((seasonSync.ingested / Math.max(seasonSync.total, 1)) * 100)}%`,
+                      background: 'var(--navy)',
+                      transition: 'width 0.3s ease',
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+            <button className="btn btn-ghost btn-sm" onClick={cancelSeasonSync}>
+              Pause
+            </button>
+          </div>
+        )}
+
+        {!seasonSync.running && seasonSync.cancelled && seasonSync.remaining > 0 && (
+          <div className="alert alert-info">
+            <span>
+              2026–27 season sync paused ({seasonSync.ingested} / {seasonSync.total} tournaments loaded).
+            </span>
+            <button className="btn btn-secondary btn-sm" onClick={() => runSeasonSync(selectedTournId, true)}>
+              Resume Sync ({seasonSync.remaining} left)
             </button>
           </div>
         )}

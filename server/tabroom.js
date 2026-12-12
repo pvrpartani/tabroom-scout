@@ -5,19 +5,35 @@ import { classifyEventFamily, isDebateFamily, resolveDebateTopic } from './topic
 
 const USER_AGENT = 'TabroomScout/1.0 (+https://github.com/pvrpartani/tabroom-scout)';
 
-// Verified Fall 2026 high-volume regional & national TOC circuit tournaments (public JSON with ballots)
-export const FALL_2026_CIRCUIT_IDS = [
+// Verified 2026-2027 season high-volume regional & national TOC circuit tournaments (public JSON with ballots)
+export const SEASON_2026_27_IDS = [
+  // California / Bay Area / CFL / West Circuit
   39935, // Stephen Stewart Memorial Invitational (Sep 2026, CA)
   40450, // Jack Howe Memorial Tournament (Oct 2026, CA)
   41209, // CFL Super Debate 1 (Oct 2026, CA)
   40374, // Quarry Lane Invitational (Oct 2026, CA)
   39906, // The Meadows School Invitational (Oct 2026, NV)
   40494, // Damus Hollywood Invitational (Nov 2026, CA)
+  41213, // CFL Parli Policy (Nov 2026, CA)
   41214, // CFL LD PF (Nov 2026, CA)
+  41206, // DVC Viking Invitational (Nov 2026, CA)
+  41211, // CFL Congress 1 (Oct 2026, CA)
+  41215, // CFL Congress 2 (Dec 2026, CA)
+  40906, // La Costa Canyon Winter Classic (Dec 2026, CA)
+  // Major National TOC Circuit (Fall 2026)
+  40192, // Greenhill Fall Classic (Sep 2026, TX)
+  38436, // Yale Invitational (Oct 2026, CT)
+  39028, // New York City Invitational / Bronx (Oct 2026, NY)
+  40242, // Heart of Texas / St. Mark's Invitational (Oct 2026, TX)
+  38785, // Florida Blue Key Speech & Debate (Oct 2026, FL)
   38061, // Apple Valley MinneApple Debate Tournament (Nov 2026, MN)
   39301, // Glenbrooks Speech and Debate Tournament (Nov 2026, IL/Online)
-  41206, // DVC Viking Invitational (Nov 2026, CA)
+  40811, // Princeton Classic (Dec 2026, NJ)
+  38583, // The Longhorn Classic (Dec 2026, TX)
 ];
+
+// Backward-compatible alias
+export const FALL_2026_CIRCUIT_IDS = SEASON_2026_27_IDS;
 
 /**
  * Parse a Tabroom URL or raw tournament ID into { tournId, eventId }
