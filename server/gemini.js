@@ -47,7 +47,7 @@ export function getAiStatus(req) {
 /**
  * Call Google Gemini REST API (generativelanguage.googleapis.com) with SQLite caching
  */
-async function callGemini({ apiKey, model = DEFAULT_MODEL, cacheKey, systemInstruction, prompt, forceRefresh = false }) {
+async function callGemini({ apiKey, model = DEFAULT_MODEL, cacheKey, systemInstruction, prompt, forceRefresh = false, jsonMode = false }) {
   if (!apiKey) {
     throw new Error(
       'Google Gemini API key not configured. Set GEMINI_API_KEY in Render Environment Variables or click "Set Gemini Key" in the top bar.'
@@ -66,7 +66,14 @@ async function callGemini({ apiKey, model = DEFAULT_MODEL, cacheKey, systemInstr
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
   // Note: Gemini 3.6+ and Gemini 4 models use native reasoning and ignore custom temperature values;
-  // allocate generous maxOutputTokens to accommodate reasoning + structured markdown output.
+  // allocate generous maxOutputTokens to accommodate reasoning + structured markdown/JSON output.
+  const generationConfig = {
+    maxOutputTokens: 4096,
+  };
+  if (jsonMode) {
+    generationConfig.responseMimeType = 'application/json';
+  }
+
   const payload = {
     system_instruction: {
       parts: [{ text: systemInstruction }],
@@ -77,9 +84,7 @@ async function callGemini({ apiKey, model = DEFAULT_MODEL, cacheKey, systemInstr
         parts: [{ text: prompt }],
       },
     ],
-    generationConfig: {
-      maxOutputTokens: 4096,
-    },
+    generationConfig,
   };
 
   const res = await fetch(endpoint, {
@@ -451,3 +456,166 @@ Exact questions designed to expose gaps in their link chain, evidence, or framin
 
   return callGemini({ apiKey, model, cacheKey, systemInstruction: DEBATE_COACH_SYSTEM, prompt, forceRefresh });
 }
+
+const SEASON_2026_27_TOPICS_REF = `Official 2026–2027 High School Debate Resolutions:
+- Policy (CX) 2026–27: Resolved: The United States federal government should establish national health insurance in the United States.
+- LD Sep/Oct 2026: Resolved: Outer space colonization is a moral imperative.
+- LD Nov/Dec 2026: Resolved: De-extinction is unethical.
+- LD Jan/Feb 2027: Resolved: The use of artificial intelligence for offensive military operations is immoral.
+- PF Sep/Oct 2026: Resolved: The United States federal government should enact a moratorium on hyperscale data center construction.
+- PF Nov/Dec 2026: Resolved: European members of the North Atlantic Treaty Organization should ratify the Treaty on the Prohibition of Nuclear Weapons.
+- PF Jan 2027: Resolved: In the United States, the benefits of big box retailers outweigh the harms.`;
+
+function safeParseJson(raw, fallback = null) {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const cleaned = String(raw)
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      return fallback;
+    }
+  }
+}
+
+/**
+ * Stage 1 of Gemini OpenCaselist Search:
+ * Translates natural-language debate jargon (e.g. "set col Kaff in LD on Nov/Dec topic") into
+ * a high-recall OpenCaselist Apache Solr query + structured intent.
+ */
+export async function translateCaseSearchQueryWithGemini({ apiKey, model, userQuery, formats = ['ALL'], forceRefresh = false }) {
+  const fmtStr = Array.isArray(formats) ? formats.join(',') : String(formats || 'ALL');
+  const cacheKey = `cl-qtrans:v1:${fmtStr}:${String(userQuery || '').trim().toLowerCase()}`;
+
+  const prompt = `You are a debate research assistant translating a debater's natural-language case search into an Apache Solr search query for OpenCaselist (which indexes cite titles, round reports, and open-source Word documents using q.op=OR).
+
+${SEASON_2026_27_TOPICS_REF}
+
+USER SEARCH REQUEST: "${userQuery}"
+SELECTED DEBATE FORMATS: ${fmtStr}
+
+Rules for "solr_query":
+- Expand debate shorthand into exact phrases and synonyms used on OpenCaselist (e.g. "set col" -> "settler colonialism" "set col" "indigenous"; "kaff" / "K aff" -> "k aff" "kaff" "aff"; "cap K" -> "capitalism" "cap k"; "PIC" -> "plan inclusive counterplan" "pic"; "T-USFG" -> "topicality" "usfg").
+- If the user mentions a topic window (like "Nov/Dec" in LD), include 1-2 short keywords from that official 2026-27 resolution (e.g. "de-extinction" or "extinction") so relevant topic files score higher.
+- NEVER use any of these forbidden characters: | ~ ^ ; ? ! & % $ * + =
+- Use double quotes around multi-word phrases and spaces between terms (since Solr uses q.op=OR). Keep it concise (5 to 10 high-signal terms/phrases, max 160 chars).
+
+Return ONLY valid JSON matching this schema:
+{
+  "solr_query": "string",
+  "target_side": "Aff" | "Neg" | "Any",
+  "topic_detected": "string or null",
+  "interpreted_intent": "one concise sentence describing what cases we are looking for"
+}`;
+
+  const res = await callGemini({
+    apiKey,
+    model,
+    cacheKey,
+    systemInstruction: 'You are a high school & college debate research expert. Output strictly valid JSON.',
+    prompt,
+    forceRefresh,
+    jsonMode: true,
+  });
+
+  const parsed = safeParseJson(res.content, {});
+  return {
+    solr_query: typeof parsed?.solr_query === 'string' && parsed.solr_query.trim() ? parsed.solr_query.trim() : userQuery,
+    target_side: parsed?.target_side || 'Any',
+    topic_detected: parsed?.topic_detected || null,
+    interpreted_intent: parsed?.interpreted_intent || `Searching OpenCaselist for "${userQuery}"`,
+    model: res.model,
+    cached: res.cached,
+  };
+}
+
+/**
+ * Stage 3 of Gemini OpenCaselist Search:
+ * Reads actual OpenCaselist titles & highlighted document snippets to filter out false positives
+ * (e.g. Neg Ks when user asked for a K-Aff, or wrong topic) and ranks the strongest matching teams.
+ */
+export async function rankCaseSearchResultsWithGemini({
+  apiKey,
+  model,
+  userQuery,
+  interpreted,
+  formats = ['ALL'],
+  candidates = [],
+  forceRefresh = false,
+}) {
+  const topCandidates = candidates.slice(0, 45).map((c, idx) => ({
+    idx,
+    team: c.team_display,
+    school: c.school_display,
+    format: c.format,
+    caselist: c.caselist_slug,
+    hits: c.hit_count,
+    samples: (c.matches || []).slice(0, 4).map((m) => ({
+      type: m.type,
+      title: m.title,
+      snippet: m.snippet_text,
+    })),
+  }));
+
+  const fmtStr = Array.isArray(formats) ? formats.join(',') : String(formats || 'ALL');
+  const sig = topCandidates.map((c) => `${c.caselist}/${c.school}/${c.team}`).join('|').slice(0, 200);
+  const cacheKey = `cl-rank:v1:${fmtStr}:${String(userQuery || '').trim().toLowerCase()}:${topCandidates.length}:${sig.length}`;
+
+  const prompt = `A debater searched OpenCaselist for:
+USER REQUEST: "${userQuery}"
+INTERPRETED INTENT: ${interpreted?.interpreted_intent || userQuery}
+TARGET SIDE: ${interpreted?.target_side || 'Any'}
+DETECTED TOPIC: ${interpreted?.topic_detected || 'Any'}
+FORMATS SEARCHED: ${fmtStr}
+
+${SEASON_2026_27_TOPICS_REF}
+
+Below are ${topCandidates.length} candidate teams/files returned by OpenCaselist's full-text search.
+Read each candidate's titles and snippets carefully:
+- Distinguish Aff/K-Aff vs Neg/K cases carefully! (If the user asked for a K-Aff, do NOT mark a Neg-only K as High confidence.)
+- Distinguish the requested topic (e.g. LD Nov/Dec De-extinction vs LD Sep/Oct Space Colonization) using clues in the titles and snippets.
+- Exclude clear false positives that merely mention a keyword in passing without running the requested case.
+- Rank the matching teams from strongest to weakest (return up to 25 genuine matches).
+
+CANDIDATES:
+${JSON.stringify(topCandidates)}
+
+Return ONLY valid JSON matching this schema:
+{
+  "matches": [
+    {
+      "idx": 0,
+      "confidence": "High" | "Medium" | "Low",
+      "side": "Aff" | "Neg" | "Both" | "Unknown",
+      "case_title": "short descriptive title of the specific case/file they ran",
+      "topic_match": "e.g. LD Nov/Dec (De-extinction) or Unclear",
+      "reason": "1-2 concrete sentences citing what in their title/snippet proves they ran this case"
+    }
+  ],
+  "coaching_summary": "Concise Markdown summary (3-5 bullet points) of the common variations/authors of this case seen across the matches and 2-3 sharp strategic tips to prep or answer it."
+}`;
+
+  const res = await callGemini({
+    apiKey,
+    model,
+    cacheKey,
+    systemInstruction: DEBATE_COACH_SYSTEM + '\nOutput strictly valid JSON matching the requested schema.',
+    prompt,
+    forceRefresh,
+    jsonMode: true,
+  });
+
+  const parsed = safeParseJson(res.content, { matches: [], coaching_summary: '' });
+  return {
+    matches: Array.isArray(parsed?.matches) ? parsed.matches : [],
+    coaching_summary: typeof parsed?.coaching_summary === 'string' ? parsed.coaching_summary : '',
+    model: res.model,
+    cached: res.cached,
+  };
+}
+

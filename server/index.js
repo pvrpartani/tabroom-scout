@@ -23,6 +23,8 @@ import {
   analyzeCaseMetaWithGemini,
   analyzePrefSheetWithGemini,
   generateFrontlineBlocksWithGemini,
+  translateCaseSearchQueryWithGemini,
+  rankCaseSearchResultsWithGemini,
 } from './gemini.js';
 import {
   resolveCaselistToken,
@@ -32,6 +34,7 @@ import {
   getCachedTeamCases,
   getCachedCasesForTeams,
   bulkFetchTournamentCases,
+  searchOpenCaselistFullText,
 } from './opencaselist.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -661,6 +664,181 @@ app.post('/api/season/sync-batch', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message || 'Season sync batch failed.' });
+  }
+});
+
+/**
+ * Gemini-Powered OpenCaselist Semantic Case Search
+ * 1. Gemini translates natural-language debate jargon (e.g. "set col Kaff in LD on Nov/Dec topic") into a Solr query
+ * 2. Searches OpenCaselist full-text index across selected debate formats (LD, Policy/CX, PF, College, OpenEv, or ALL HS)
+ * 3. Cross-references with the currently selected tournament (if any)
+ * 4. Gemini reads the actual cite titles & document snippets to filter false positives, rank matches, and summarize prep angles
+ */
+app.post('/api/caselist/ai-search', async (req, res) => {
+  try {
+    const token = resolveCaselistToken(req);
+    if (!token) {
+      return res.status(401).json({
+        ok: false,
+        needs_caselist_login: true,
+        error: 'Please sign in to OpenCaselist first (click "OpenCaselist" in the top bar) to search disclosed cases.',
+      });
+    }
+
+    const { query = '', formats = ['ALL'], tournId = null, onlyInTournament = false, forceRefresh = false } = req.body || {};
+    const userQuery = String(query || '').trim();
+    if (!userQuery) {
+      return res.status(400).json({ ok: false, error: 'Please enter a case type or argument to search for.' });
+    }
+
+    const apiKey = resolveApiKey(req);
+    const model = resolveModel(req);
+
+    // Stage 1: Gemini Query Translation (falls back cleanly if Gemini key not set)
+    let interpreted = {
+      solr_query: userQuery,
+      target_side: 'Any',
+      topic_detected: null,
+      interpreted_intent: `Searching OpenCaselist for "${userQuery}"`,
+      model: null,
+    };
+    if (apiKey) {
+      try {
+        interpreted = await translateCaseSearchQueryWithGemini({
+          apiKey,
+          model,
+          userQuery,
+          formats,
+          forceRefresh: Boolean(forceRefresh),
+        });
+      } catch {
+        // Keep raw userQuery fallback if translation fails
+      }
+    }
+
+    // Stage 2: OpenCaselist Apache Solr Full-Text Search
+    const rawSearch = await searchOpenCaselistFullText({
+      token,
+      query: interpreted.solr_query,
+      formats,
+    });
+
+    // Optional cross-reference with currently selected tournament
+    let tournTeamMatchers = [];
+    if (tournId) {
+      const report = getTournamentReport(Number(tournId));
+      if (report?.teams?.length) {
+        tournTeamMatchers = report.teams.map((t) => ({
+          team_key: t.team_key,
+          entry_name: t.entry_name,
+          school_name: t.school_name,
+          event_name: t.event_name,
+          schoolNorm: String(t.school_name || '').toLowerCase().replace(/[^a-z0-9]/g, ''),
+          lastNames: String(t.entry_name || '')
+            .split(/[&/,]+/)
+            .map((s) => s.trim().split(/\s+/).pop()?.toLowerCase().replace(/[^a-z]/g, ''))
+            .filter((s) => s && s.length >= 2),
+        }));
+      }
+    }
+
+    let candidates = rawSearch.teams.map((c) => {
+      let matchedTournTeam = null;
+      if (tournTeamMatchers.length > 0 && c.team_display) {
+        const teamLower = `${c.team_display} ${c.team_slug}`.toLowerCase();
+        const schoolNorm = String(c.school_display || c.school_slug || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        matchedTournTeam = tournTeamMatchers.find((tt) => {
+          const schoolHit =
+            schoolNorm.length >= 3 &&
+            tt.schoolNorm.length >= 3 &&
+            (schoolNorm.includes(tt.schoolNorm.slice(0, 6)) || tt.schoolNorm.includes(schoolNorm.slice(0, 6)));
+          if (!schoolHit) return false;
+          return tt.lastNames.some((ln) => teamLower.includes(ln));
+        });
+      }
+      return {
+        ...c,
+        in_current_tournament: Boolean(matchedTournTeam),
+        tournament_entry: matchedTournTeam
+          ? { entry_name: matchedTournTeam.entry_name, school_name: matchedTournTeam.school_name, event_name: matchedTournTeam.event_name }
+          : null,
+      };
+    });
+
+    if (onlyInTournament && tournId) {
+      candidates = candidates.filter((c) => c.in_current_tournament);
+    }
+
+    // Stage 3: Gemini Precision Filter, Ranking & Coaching Summary
+    let rankedMatches = [];
+    let coachingSummary = '';
+    let aiUsed = false;
+    let aiModelUsed = null;
+
+    if (apiKey && candidates.length > 0) {
+      try {
+        const aiRank = await rankCaseSearchResultsWithGemini({
+          apiKey,
+          model,
+          userQuery,
+          interpreted,
+          formats,
+          candidates,
+          forceRefresh: Boolean(forceRefresh),
+        });
+        aiUsed = true;
+        aiModelUsed = aiRank.model;
+        coachingSummary = aiRank.coaching_summary || '';
+
+        const usedIdx = new Set();
+        for (const m of aiRank.matches || []) {
+          const idx = Number(m.idx);
+          if (!Number.isInteger(idx) || idx < 0 || idx >= candidates.length || usedIdx.has(idx)) continue;
+          usedIdx.add(idx);
+          rankedMatches.push({
+            ...candidates[idx],
+            confidence: m.confidence || 'Medium',
+            side: m.side || 'Unknown',
+            case_title: m.case_title || candidates[idx].matches?.[0]?.title || 'Disclosed Case',
+            topic_match: m.topic_match || null,
+            reason: m.reason || '',
+          });
+        }
+      } catch (err) {
+        // Fallback to raw Solr order if Gemini ranking fails
+        coachingSummary = `*(Gemini ranking unavailable: ${err.message}. Showing direct OpenCaselist full-text matches.)*`;
+      }
+    }
+
+    // If Gemini wasn't configured or returned 0 matches while raw hits exist, return top raw candidates cleanly
+    if (rankedMatches.length === 0 && candidates.length > 0 && !aiUsed) {
+      rankedMatches = candidates.slice(0, 25).map((c) => ({
+        ...c,
+        confidence: 'Keyword',
+        side: 'Unknown',
+        case_title: c.matches?.[0]?.title || 'Disclosed Case',
+        topic_match: null,
+        reason: c.matches?.[0]?.snippet_text || 'Matched OpenCaselist full-text search.',
+      }));
+    }
+
+    res.json({
+      ok: true,
+      query: userQuery,
+      interpreted,
+      shards_searched: rawSearch.shards_searched,
+      sanitized_query: rawSearch.sanitized_query,
+      total_raw_hits: rawSearch.total_raw_hits,
+      total_candidates: candidates.length,
+      rate_limited: rawSearch.rate_limited,
+      ai_used: aiUsed,
+      ai_model: aiModelUsed,
+      coaching_summary: coachingSummary,
+      results: rankedMatches,
+    });
+  } catch (err) {
+    const status = String(err.message || '').toLowerCase().includes('unauthorized') || String(err.message || '').toLowerCase().includes('expired') ? 401 : 400;
+    res.status(status).json({ ok: false, error: err.message || 'OpenCaselist AI search failed.' });
   }
 });
 

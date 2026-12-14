@@ -442,3 +442,202 @@ export async function bulkFetchTournamentCases({ token, tournament, teams, limit
 
   return summary;
 }
+
+// --- Full-Text OpenCaselist Search (Apache Solr) ---
+
+const searchCache = new Map(); // "shard::query" -> { fetchedAt, items }
+
+const FORMAT_PREFIX_MAP = {
+  LD: { prefix: 'hsld', label: 'HS Lincoln-Douglas (LD)' },
+  CX: { prefix: 'hspolicy', label: 'HS Policy (CX)' },
+  PF: { prefix: 'hspf', label: 'HS Public Forum (PF)' },
+  COLLEGE_CX: { prefix: 'opencaselist', label: 'College Policy (NDT/CEDA)' },
+  NFA_LD: { prefix: 'nfald', label: 'College NFA LD' },
+  OPENEV: { prefix: 'openev', label: 'Open Evidence Project' },
+};
+
+export function sanitizeSolrQuery(raw) {
+  return String(raw || '')
+    .replace(/[|~^;?!&%$*+=]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+}
+
+/**
+ * Resolve requested debate format codes into active OpenCaselist shard slugs (max 3 per request to respect 4/min rate limit).
+ */
+export async function resolveSearchShards(formats = ['ALL'], token) {
+  const now = Date.now();
+  if (caselistsCache.items.length === 0 || now - caselistsCache.fetchedAt > 30 * 60 * 1000) {
+    const [active, archived] = await Promise.all([
+      caselistGet('/caselists?archived=false', token),
+      caselistGet('/caselists?archived=true', token).catch(() => []),
+    ]);
+    caselistsCache = { fetchedAt: now, items: [...(active || []), ...(archived || [])] };
+  }
+
+  let requested = Array.isArray(formats) ? formats.map((f) => String(f).toUpperCase()) : [String(formats || 'ALL').toUpperCase()];
+  if (requested.length === 0 || requested.includes('ALL')) {
+    requested = ['LD', 'CX', 'PF'];
+  }
+  // Respect OpenCaselist's 4 searches/min per-user rate limit
+  requested = [...new Set(requested)].filter((f) => FORMAT_PREFIX_MAP[f]).slice(0, 3);
+  if (requested.length === 0) requested = ['LD', 'CX', 'PF'];
+
+  const activeOnly = caselistsCache.items.filter((c) => !c.archived);
+  const pool = activeOnly.length > 0 ? activeOnly : caselistsCache.items;
+
+  const shards = [];
+  for (const fmt of requested) {
+    const meta = FORMAT_PREFIX_MAP[fmt];
+    if (fmt === 'OPENEV') {
+      shards.push({ format: fmt, label: meta.label, slug: 'openev', name: 'Open Evidence Project' });
+      continue;
+    }
+    const candidates = pool
+      .filter((c) => String(c.slug || c.name || '').toLowerCase().startsWith(meta.prefix))
+      .sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
+
+    if (candidates.length > 0) {
+      const best = candidates[0];
+      shards.push({
+        format: fmt,
+        label: meta.label,
+        slug: best.slug || best.name,
+        name: best.display_name || best.name || best.slug,
+        year: best.year,
+      });
+    } else {
+      // Fallback to 2026-27 season slug convention
+      shards.push({
+        format: fmt,
+        label: meta.label,
+        slug: `${meta.prefix}26`,
+        name: `${meta.label} 2026–27`,
+        year: 2026,
+      });
+    }
+  }
+
+  return shards;
+}
+
+function stripHtmlTags(str) {
+  return String(str || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Search OpenCaselist's Apache Solr index across selected debate formats, deduplicate by team, and return structured hits.
+ */
+export async function searchOpenCaselistFullText({ token, query, formats = ['ALL'] }) {
+  const sanitized = sanitizeSolrQuery(query);
+  if (!sanitized) {
+    throw new Error('Search query cannot be empty.');
+  }
+
+  const shards = await resolveSearchShards(formats, token);
+  const allRawHits = [];
+  let rateLimited = false;
+
+  for (let i = 0; i < shards.length; i++) {
+    const shard = shards[i];
+    const cacheKey = `${shard.slug.toLowerCase()}::${sanitized.toLowerCase()}`;
+    const cached = searchCache.get(cacheKey);
+    let rows = null;
+
+    if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
+      rows = cached.items;
+    } else {
+      try {
+        rows = await caselistGet(
+          `/search?q=${encodeURIComponent(sanitized)}&shard=${encodeURIComponent(shard.slug)}`,
+          token
+        );
+        if (Array.isArray(rows)) {
+          searchCache.set(cacheKey, { fetchedAt: Date.now(), items: rows });
+        } else {
+          rows = [];
+        }
+      } catch (err) {
+        const msg = String(err.message || '');
+        if (msg.includes('429') || msg.toLowerCase().includes('4 searches')) {
+          rateLimited = true;
+          break;
+        }
+        if (msg.toLowerCase().includes('unauthorized') || msg.toLowerCase().includes('expired')) {
+          throw err;
+        }
+        rows = [];
+      }
+    }
+
+    for (const r of rows || []) {
+      allRawHits.push({
+        ...r,
+        _format: shard.format,
+        _format_label: shard.label,
+        _shard_slug: shard.slug,
+      });
+    }
+  }
+
+  // Group raw hits by (caselist, school, team) so each team has all its matched cites/docs together
+  const grouped = new Map();
+  for (const hit of allRawHits) {
+    const caselist = hit.caselist || hit._shard_slug || '';
+    const school = hit.school || '';
+    const team = hit.team || '';
+    const isFileOnly = !team && hit.path;
+    const key = isFileOnly
+      ? `file::${caselist}::${hit.path}`
+      : `${caselist.toLowerCase()}::${school.toLowerCase()}::${team.toLowerCase()}`;
+
+    if (!grouped.has(key)) {
+      const teamPath = school && team ? `${caselist}/${school}/${team}` : hit.path || caselist;
+      grouped.set(key, {
+        key,
+        format: hit._format,
+        format_label: hit._format_label,
+        caselist_slug: caselist,
+        caselist_name: hit.caselist_display_name || caselist,
+        school_slug: school,
+        school_display: hit.school_display_name || school || (hit._format === 'OPENEV' ? 'Open Evidence' : ''),
+        team_slug: team,
+        team_display: hit.team_display_name || team || hit.title || 'OpenEv File',
+        wiki_url: `https://opencaselist.com/${teamPath.split('/').map(encodeURIComponent).join('/')}`,
+        hit_count: 0,
+        matches: [],
+      });
+    }
+
+    const entry = grouped.get(key);
+    entry.hit_count += 1;
+    if (entry.matches.length < 5) {
+      const rawSnippet = hit.snippet || '';
+      entry.matches.push({
+        type: hit.type || 'cite',
+        title: hit.title || (hit.path ? hit.path.split('/').pop() : 'Disclosed Entry'),
+        snippet_html: rawSnippet.slice(0, 420),
+        snippet_text: stripHtmlTags(rawSnippet).slice(0, 380),
+        path: hit.path || '',
+        download_path: hit.download_path || null,
+      });
+    }
+  }
+
+  const teams = [...grouped.values()].sort((a, b) => b.hit_count - a.hit_count);
+
+  return {
+    shards_searched: shards,
+    sanitized_query: sanitized,
+    total_raw_hits: allRawHits.length,
+    total_teams: teams.length,
+    rate_limited: rateLimited,
+    teams,
+  };
+}
+

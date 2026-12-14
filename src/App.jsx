@@ -25,6 +25,7 @@ import BatchModal from './components/BatchModal.jsx';
 import AiMarkdown from './components/AiMarkdown.jsx';
 import AiKeyModal from './components/AiKeyModal.jsx';
 import CaselistModal from './components/CaselistModal.jsx';
+import CaseSearchModal from './components/CaseSearchModal.jsx';
 
 export default function App() {
   const [urlInput, setUrlInput] = useState('');
@@ -60,6 +61,7 @@ export default function App() {
   const [caselistToken, setCaselistToken] = useState(() => localStorage.getItem('tabroom_scout_caselist_token') || '');
   const [caselistStatus, setCaselistStatus] = useState({ configured: false, server_configured: false });
   const [showCaselistModal, setShowCaselistModal] = useState(false);
+  const [showCaseSearch, setShowCaseSearch] = useState(false);
 
   const [aiOverview, setAiOverview] = useState('');
   const [aiOverviewMeta, setAiOverviewMeta] = useState(null);
@@ -512,6 +514,9 @@ export default function App() {
               <span className={`ai-dot ${caselistStatus.configured ? 'ai-dot-on' : 'ai-dot-off'}`} />
               <FileText size={14} /> OpenCaselist
             </button>
+            <button id="case-search-btn" className="btn btn-secondary" onClick={() => setShowCaseSearch(true)}>
+              <Search size={14} /> AI Case Search
+            </button>
             <button id="batch-crawl-btn" className="btn btn-secondary" onClick={() => setModalMode('batch')}>
               <Layers size={15} /> Batch Crawl
             </button>
@@ -627,6 +632,9 @@ export default function App() {
               </button>
               <button className="btn btn-secondary" onClick={() => setModalMode('batch')}>
                 <Layers size={15} /> Batch Crawl Past Circuit Competitions
+              </button>
+              <button className="btn btn-secondary" onClick={() => setShowCaseSearch(true)}>
+                <Sparkles size={15} /> AI Case Search (OpenCaselist)
               </button>
             </div>
             <div className="sample-list">
@@ -1303,6 +1311,19 @@ export default function App() {
           caselistStatus={caselistStatus}
           onSaveToken={saveCaselistToken}
           onClose={() => setShowCaselistModal(false)}
+        />
+      )}
+      {showCaseSearch && (
+        <CaseSearchModal
+          onClose={() => setShowCaseSearch(false)}
+          caselistConfigured={caselistStatus.configured}
+          caselistToken={caselistToken}
+          geminiApiKey={geminiApiKey}
+          geminiModel={geminiModel}
+          selectedTournId={selectedTournId}
+          selectedTournName={report?.tournament?.name || ''}
+          onOpenCaselistLogin={() => setShowCaselistModal(true)}
+          onOpenAiSettings={() => setShowAiModal(true)}
         />
       )}
     </div>
