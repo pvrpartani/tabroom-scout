@@ -7,19 +7,28 @@ const USER_AGENT = 'TabroomScout/1.0 (+https://github.com/pvrpartani/tabroom-sco
 
 // Verified 2026-2027 season high-volume regional & national TOC circuit tournaments (public JSON with ballots)
 export const SEASON_2026_27_IDS = [
-  // California / Bay Area / CFL / West Circuit
+  // California / Bay Area / CFL / West Circuit (prioritized first for fast regional sync)
   39935, // Stephen Stewart Memorial Invitational (Sep 2026, CA)
-  40450, // Jack Howe Memorial Tournament (Oct 2026, CA)
+  39924, // John Lewis SVUDL / formerly SCU Dempsey-Cronin (Nov 2026, CA)
   41209, // CFL Super Debate 1 (Oct 2026, CA)
-  40374, // Quarry Lane Invitational (Oct 2026, CA)
-  39906, // The Meadows School Invitational (Oct 2026, NV)
-  40494, // Damus Hollywood Invitational (Nov 2026, CA)
   41213, // CFL Parli Policy (Nov 2026, CA)
   41214, // CFL LD PF (Nov 2026, CA)
+  40450, // Jack Howe Memorial Tournament (Oct 2026, CA)
+  40374, // Quarry Lane Invitational (Oct 2026, CA)
+  40829, // Regent Legacy Invitational (Dec 2026, CA)
+  40414, // The Aggie Invitational at UC Davis (Oct 2026, CA)
+  40372, // UCLA Invitational (Oct 2026, CA)
+  41249, // Nano Nagle Tournament (Oct 2026, CA)
+  41454, // Karen Keefer Novice Invitational (Oct 2026, CA)
+  40494, // Damus Hollywood Invitational (Nov 2026, CA)
+  40906, // La Costa Canyon Winter Classic (Dec 2026, CA)
+  39906, // The Meadows School Invitational (Oct 2026, NV)
   41206, // DVC Viking Invitational (Nov 2026, CA)
+  41226, // National Parliamentary Debate Invitational (Nov 2026, CA)
+  41527, // GGSA Debate 1 LD Policy PF (Oct 2026, CA)
+  42205, // GGSA Debate 2 Policy LD PF (Nov 2026, CA)
   41211, // CFL Congress 1 (Oct 2026, CA)
   41215, // CFL Congress 2 (Dec 2026, CA)
-  40906, // La Costa Canyon Winter Classic (Dec 2026, CA)
   // Major National TOC Circuit (Fall 2026)
   40192, // Greenhill Fall Classic (Sep 2026, TX)
   38436, // Yale Invitational (Oct 2026, CT)
@@ -328,9 +337,12 @@ export async function ingestTournament(tournId, sourceUrl = null, forceRefresh =
       const roundId = Number(rd.id) || 0;
       const roundName = String(rd.label || rd.name || 'Round');
       const roundType = String(rd.type || '').toLowerCase();
+      const roundNameLower = roundName.toLowerCase();
+      const isPrelim = roundType.includes('prelim') || roundNameLower.includes('prelim') || roundType === 'highlow' || roundType === 'highhigh';
       const isElim =
+        !isPrelim &&
         ['elim', 'final', 'quarter', 'semi', 'octa', 'double', 'triple'].some(
-          (k) => roundType.includes(k) || roundName.toLowerCase().includes(k)
+          (k) => roundType.includes(k) || roundNameLower.includes(k)
         )
           ? 1
           : 0;
