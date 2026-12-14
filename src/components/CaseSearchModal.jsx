@@ -108,6 +108,7 @@ export default function CaseSearchModal({
   function confidenceBadgeStyle(conf) {
     const c = String(conf || '').toLowerCase();
     if (c === 'high') return { background: '#dcfce7', color: '#166534', border: '1px solid #86efac' };
+    if (c === 'aligned') return { background: '#e0e7ff', color: '#3730a3', border: '1px solid #a5b4fc' };
     if (c === 'medium') return { background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d' };
     return { background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' };
   }
@@ -287,10 +288,21 @@ export default function CaseSearchModal({
                     <strong>Gemini Intent:</strong> {result.interpreted?.interpreted_intent}
                   </div>
                   <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                    {result.results.length} matched · {result.total_raw_hits} raw hits ·{' '}
+                    {result.results.length} matched · {result.total_raw_hits} raw file/cite hits
+                    {result.enriched_teams > 0 ? ` · ${result.enriched_teams} wikis deep-read` : ''} ·{' '}
                     {(result.shards_searched || []).map((s) => s.slug).join(', ')}
                   </div>
                 </div>
+                {result.interpreted?.related_concepts?.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6, alignItems: 'center' }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-muted)' }}>Angles &amp; Authors Searched:</span>
+                    {result.interpreted.related_concepts.map((c) => (
+                      <span key={c} className="event-chip" style={{ fontSize: 11 }}>
+                        {c}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6, fontSize: 12, color: 'var(--ink-muted)' }}>
                   {result.interpreted?.target_side && result.interpreted.target_side !== 'Any' && (
                     <span className="event-chip">Side: {result.interpreted.target_side}</span>
@@ -299,7 +311,7 @@ export default function CaseSearchModal({
                     <span className="event-chip">Topic: {result.interpreted.topic_detected}</span>
                   )}
                   <span className="mono" style={{ fontSize: 11 }}>
-                    Query: {result.sanitized_query}
+                    Boolean Query: {result.sanitized_query}
                   </span>
                 </div>
                 {result.rate_limited && (

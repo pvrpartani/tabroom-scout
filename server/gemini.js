@@ -485,32 +485,47 @@ function safeParseJson(raw, fallback = null) {
 
 /**
  * Stage 1 of Gemini OpenCaselist Search:
- * Translates natural-language debate jargon (e.g. "set col Kaff in LD on Nov/Dec topic") into
- * a high-recall OpenCaselist Apache Solr query + structured intent.
+ * Translates natural-language debate jargon (e.g. "set col Kaff in LD on Nov/Dec topic") into:
+ *  - A precision Boolean Apache Solr query (using AND / OR / quotes / parentheses) that searches full-text .docx files & cites
+ *  - A broader conceptual fallback query (including key authors & adjacent frameworks) in case teams title the file differently
  */
 export async function translateCaseSearchQueryWithGemini({ apiKey, model, userQuery, formats = ['ALL'], forceRefresh = false }) {
   const fmtStr = Array.isArray(formats) ? formats.join(',') : String(formats || 'ALL');
-  const cacheKey = `cl-qtrans:v1:${fmtStr}:${String(userQuery || '').trim().toLowerCase()}`;
+  const cacheKey = `cl-qtrans:v2:${fmtStr}:${String(userQuery || '').trim().toLowerCase()}`;
 
-  const prompt = `You are a debate research assistant translating a debater's natural-language case search into an Apache Solr search query for OpenCaselist (which indexes cite titles, round reports, and open-source Word documents using q.op=OR).
+  const prompt = `You are an elite national-circuit debate researcher translating a debater's natural-language case search into Apache Solr full-text queries for OpenCaselist (which indexes cite titles, round reports, AND the full text of uploaded open-source .docx Word files).
 
 ${SEASON_2026_27_TOPICS_REF}
 
 USER SEARCH REQUEST: "${userQuery}"
 SELECTED DEBATE FORMATS: ${fmtStr}
 
-Rules for "solr_query":
-- Expand debate shorthand into exact phrases and synonyms used on OpenCaselist (e.g. "set col" -> "settler colonialism" "set col" "indigenous"; "kaff" / "K aff" -> "k aff" "kaff" "aff"; "cap K" -> "capitalism" "cap k"; "PIC" -> "plan inclusive counterplan" "pic"; "T-USFG" -> "topicality" "usfg").
-- If the user mentions a topic window (like "Nov/Dec" in LD), include 1-2 short keywords from that official 2026-27 resolution (e.g. "de-extinction" or "extinction") so relevant topic files score higher.
-- NEVER use any of these forbidden characters: | ~ ^ ; ? ! & % $ * + =
-- Use double quotes around multi-word phrases and spaces between terms (since Solr uses q.op=OR). Keep it concise (5 to 10 high-signal terms/phrases, max 160 chars).
+CRITICAL INSIGHT:
+Teams rarely title a file with the exact shorthand a debater types (e.g., a "set col K aff on de-extinction" might be titled "Indigenous Sovereignty Aff", "Biocolonialism", "Fortress Conservation", "Decoloniality", or cite authors like "TallBear", "Whyte", "Tuck", "Wolfe", "Coulthard").
+Because OpenCaselist's Solr uses q.op=OR by default, putting generic words like "aff" or "de-extinction" in a plain OR query floods results with unrelated files!
+Instead, use Boolean AND/OR with parentheses so Solr finds files whose FULL TEXT contains BOTH the argument/theory/authors AND the topic!
+
+Rules for Solr queries:
+- ALLOWED syntax: double quotes "phrase", parentheses ( ... ), uppercase AND, uppercase OR.
+- FORBIDDEN characters (NEVER USE ANY OF THESE): | ~ ^ ; ? ! & % $ * + =
+- Do NOT include bare generic words like "aff", "neg", "case", "debate", "topic", "LD", "policy" as standalone OR terms.
+- "solr_query": If the user specifies BOTH an argument/framework AND a topic (e.g. "set col K aff on de-extinction / Nov-Dec LD"), build a Boolean AND query:
+  (<5-9 argument synonyms, adjacent frameworks, and signature authors joined by OR>) AND (<3-6 topic keywords joined by OR>)
+  Example for "set col K aff on de-extinction":
+  ("settler colonialism" OR "biocolonialism" OR "colonialism" OR "decolonial" OR "indigenous" OR "TallBear" OR "Whyte" OR "Tuck" OR "land back") AND ("de-extinction" OR "deextinction" OR "extinction" OR "species" OR "mammoth" OR "conservation")
+  If no specific topic is mentioned, put the best 6-10 argument/author phrases joined by OR.
+  Keep "solr_query" under 260 characters.
+- "broad_query": A shorter, high-signal conceptual/author fallback query (without the topic AND clause, 5-7 distinct phrases joined by OR, under 180 chars) to catch files that discuss the argument/authors even if they use different topic phrasing.
+- "related_concepts": Array of 4-7 adjacent case names, frameworks, or signature authors that align with the user's request.
 
 Return ONLY valid JSON matching this schema:
 {
   "solr_query": "string",
+  "broad_query": "string",
+  "related_concepts": ["string"],
   "target_side": "Aff" | "Neg" | "Any",
   "topic_detected": "string or null",
-  "interpreted_intent": "one concise sentence describing what cases we are looking for"
+  "interpreted_intent": "one concise sentence describing what cases and closely aligned frameworks we are looking for"
 }`;
 
   const res = await callGemini({
@@ -526,9 +541,11 @@ Return ONLY valid JSON matching this schema:
   const parsed = safeParseJson(res.content, {});
   return {
     solr_query: typeof parsed?.solr_query === 'string' && parsed.solr_query.trim() ? parsed.solr_query.trim() : userQuery,
+    broad_query: typeof parsed?.broad_query === 'string' && parsed.broad_query.trim() ? parsed.broad_query.trim() : userQuery,
+    related_concepts: Array.isArray(parsed?.related_concepts) ? parsed.related_concepts.slice(0, 8) : [],
     target_side: parsed?.target_side || 'Any',
     topic_detected: parsed?.topic_detected || null,
-    interpreted_intent: parsed?.interpreted_intent || `Searching OpenCaselist for "${userQuery}"`,
+    interpreted_intent: parsed?.interpreted_intent || `Searching OpenCaselist files & cites for "${userQuery}"`,
     model: res.model,
     cached: res.cached,
   };
@@ -536,8 +553,8 @@ Return ONLY valid JSON matching this schema:
 
 /**
  * Stage 3 of Gemini OpenCaselist Search:
- * Reads actual OpenCaselist titles & highlighted document snippets to filter out false positives
- * (e.g. Neg Ks when user asked for a K-Aff, or wrong topic) and ranks the strongest matching teams.
+ * Reads actual OpenCaselist open-source file snippets + enriched team round reports (Aff/Neg!) & cites
+ * to surface BOTH exact matches AND closely aligned thematic cases even when titled differently.
  */
 export async function rankCaseSearchResultsWithGemini({
   apiKey,
@@ -548,39 +565,57 @@ export async function rankCaseSearchResultsWithGemini({
   candidates = [],
   forceRefresh = false,
 }) {
-  const topCandidates = candidates.slice(0, 45).map((c, idx) => ({
+  const topCandidates = candidates.slice(0, 40).map((c, idx) => ({
     idx,
     team: c.team_display,
     school: c.school_display,
     format: c.format,
     caselist: c.caselist_slug,
     hits: c.hit_count,
-    samples: (c.matches || []).slice(0, 4).map((m) => ({
+    file_hits: (c.matches || []).filter((m) => m.type === 'file').length,
+    samples: (c.matches || []).slice(0, 5).map((m) => ({
       type: m.type,
       title: m.title,
       snippet: m.snippet_text,
+    })),
+    wiki_rounds: (c.enriched_rounds || []).slice(0, 8).map((r) => ({
+      side: r.side,
+      tourn: r.tournament,
+      round: r.round,
+      report: r.report,
+      opensource: r.opensource,
+    })),
+    wiki_cites: (c.enriched_cites || []).slice(0, 6).map((ct) => ({
+      title: ct.title,
+      excerpt: ct.excerpt,
     })),
   }));
 
   const fmtStr = Array.isArray(formats) ? formats.join(',') : String(formats || 'ALL');
   const sig = topCandidates.map((c) => `${c.caselist}/${c.school}/${c.team}`).join('|').slice(0, 200);
-  const cacheKey = `cl-rank:v1:${fmtStr}:${String(userQuery || '').trim().toLowerCase()}:${topCandidates.length}:${sig.length}`;
+  const cacheKey = `cl-rank:v2:${fmtStr}:${String(userQuery || '').trim().toLowerCase()}:${topCandidates.length}:${sig.length}`;
 
-  const prompt = `A debater searched OpenCaselist for:
+  const prompt = `A debater searched OpenCaselist (cites AND full-text open-source .docx files) for:
 USER REQUEST: "${userQuery}"
 INTERPRETED INTENT: ${interpreted?.interpreted_intent || userQuery}
+RELATED CONCEPTS / AUTHORS: ${JSON.stringify(interpreted?.related_concepts || [])}
 TARGET SIDE: ${interpreted?.target_side || 'Any'}
 DETECTED TOPIC: ${interpreted?.topic_detected || 'Any'}
 FORMATS SEARCHED: ${fmtStr}
 
 ${SEASON_2026_27_TOPICS_REF}
 
-Below are ${topCandidates.length} candidate teams/files returned by OpenCaselist's full-text search.
-Read each candidate's titles and snippets carefully:
-- Distinguish Aff/K-Aff vs Neg/K cases carefully! (If the user asked for a K-Aff, do NOT mark a Neg-only K as High confidence.)
-- Distinguish the requested topic (e.g. LD Nov/Dec De-extinction vs LD Sep/Oct Space Colonization) using clues in the titles and snippets.
-- Exclude clear false positives that merely mention a keyword in passing without running the requested case.
-- Rank the matching teams from strongest to weakest (return up to 25 genuine matches).
+Below are ${topCandidates.length} candidate teams/files returned by OpenCaselist's full-text search (many enriched with their actual wiki round reports showing Aff vs Neg side and open-source filenames).
+
+EVALUATION RULES:
+1. Remember that teams often name cases differently on the wiki! Look INSIDE the file snippets, cite excerpts, and round reports for thematic/author alignment (e.g., an "Indigenous Sovereignty", "Biocolonialism", "Fortress Conservation", "Decoloniality", or "TallBear / Whyte / Western Science" Aff on de-extinction strongly aligns with a "set col K-Aff" even if it isn't literally named "Set Col K-Aff"!).
+2. Use these 3 confidence tiers clearly:
+   - "High": Directly runs the requested case/argument on the right side & topic (or clearly titled/evidenced in their .docx/cites).
+   - "Aligned": Runs a closely related / adjacent framework or case on the topic that aligns with what the student wants (explain how it aligns or differs, e.g., "Indigenous/Biocolonialism Aff on de-extinction — closely aligns with a Set Col K-Aff" or "Runs Set Col on Neg / on Sep-Oct topic, adaptable to Nov/Dec Aff").
+   - "Medium": Partial or likely match based on file snippets, though side or topic isn't 100% explicit in the excerpt.
+3. Exclude totally unrelated false positives, BUT if there are no exact "High" matches, ALWAYS surface the best "Aligned" or "Medium" matches so the debater has concrete files and teams to study and adapt!
+4. Check "wiki_rounds" and filenames carefully to accurately label "side" ("Aff", "Neg", "Both", or "Unknown").
+5. Rank from strongest ("High" -> "Aligned" -> "Medium"), returning up to 25 matches.
 
 CANDIDATES:
 ${JSON.stringify(topCandidates)}
@@ -590,14 +625,14 @@ Return ONLY valid JSON matching this schema:
   "matches": [
     {
       "idx": 0,
-      "confidence": "High" | "Medium" | "Low",
+      "confidence": "High" | "Aligned" | "Medium",
       "side": "Aff" | "Neg" | "Both" | "Unknown",
-      "case_title": "short descriptive title of the specific case/file they ran",
-      "topic_match": "e.g. LD Nov/Dec (De-extinction) or Unclear",
-      "reason": "1-2 concrete sentences citing what in their title/snippet proves they ran this case"
+      "case_title": "specific title of the case or open-source file they ran",
+      "topic_match": "e.g. LD Nov/Dec (De-extinction) or LD Sep/Oct or Unclear",
+      "reason": "1-2 concrete sentences citing what inside their file snippet, cite, or round report proves it matches or aligns"
     }
   ],
-  "coaching_summary": "Concise Markdown summary (3-5 bullet points) of the common variations/authors of this case seen across the matches and 2-3 sharp strategic tips to prep or answer it."
+  "coaching_summary": "Concise Markdown summary (3-5 bullet points) explaining what exact or closely aligned versions of this case were found in the open-source files/cites, key authors/arguments spotted, and how to prep or adapt them."
 }`;
 
   const res = await callGemini({
@@ -618,4 +653,5 @@ Return ONLY valid JSON matching this schema:
     cached: res.cached,
   };
 }
+
 

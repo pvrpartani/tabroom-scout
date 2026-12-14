@@ -716,10 +716,11 @@ app.post('/api/caselist/ai-search', async (req, res) => {
       }
     }
 
-    // Stage 2: OpenCaselist Apache Solr Full-Text Search
+    // Stage 2: OpenCaselist Apache Solr Full-Text Search (cites + full-text .docx files + top-team wiki enrichment)
     const rawSearch = await searchOpenCaselistFullText({
       token,
       query: interpreted.solr_query,
+      broadQuery: interpreted.broad_query || null,
       formats,
     });
 
@@ -828,6 +829,8 @@ app.post('/api/caselist/ai-search', async (req, res) => {
       interpreted,
       shards_searched: rawSearch.shards_searched,
       sanitized_query: rawSearch.sanitized_query,
+      broad_query_used: rawSearch.broad_query_used || null,
+      enriched_teams: rawSearch.enriched_teams || 0,
       total_raw_hits: rawSearch.total_raw_hits,
       total_candidates: candidates.length,
       rate_limited: rawSearch.rate_limited,

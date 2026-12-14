@@ -456,12 +456,14 @@ const FORMAT_PREFIX_MAP = {
   OPENEV: { prefix: 'openev', label: 'Open Evidence Project' },
 };
 
+const teamWikiEnrichCache = new Map(); // "slug/school/team" -> { fetchedAt, rounds, cites }
+
 export function sanitizeSolrQuery(raw) {
   return String(raw || '')
     .replace(/[|~^;?!&%$*+=]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 220);
+    .slice(0, 280);
 }
 
 /**
@@ -530,11 +532,74 @@ function stripHtmlTags(str) {
     .trim();
 }
 
+async function runSingleShardSearch(shard, sanitizedQuery, token) {
+  const cacheKey = `${shard.slug.toLowerCase()}::${sanitizedQuery.toLowerCase()}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
+    return { rows: cached.items, rateLimited: false };
+  }
+  try {
+    const rows = await caselistGet(
+      `/search?q=${encodeURIComponent(sanitizedQuery)}&shard=${encodeURIComponent(shard.slug)}`,
+      token
+    );
+    const list = Array.isArray(rows) ? rows : [];
+    searchCache.set(cacheKey, { fetchedAt: Date.now(), items: list });
+    return { rows: list, rateLimited: false };
+  } catch (err) {
+    const msg = String(err.message || '');
+    if (msg.includes('429') || msg.toLowerCase().includes('4 searches')) {
+      return { rows: [], rateLimited: true };
+    }
+    if (msg.toLowerCase().includes('unauthorized') || msg.toLowerCase().includes('expired')) {
+      throw err;
+    }
+    return { rows: [], rateLimited: false };
+  }
+}
+
+async function enrichCandidateWiki(candidate, token) {
+  if (!candidate.caselist_slug || !candidate.school_slug || !candidate.team_slug) return;
+  const key = `${candidate.caselist_slug}/${candidate.school_slug}/${candidate.team_slug}`;
+  const cached = teamWikiEnrichCache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
+    candidate.enriched_rounds = cached.rounds;
+    candidate.enriched_cites = cached.cites;
+    return;
+  }
+  const basePath = `/caselists/${encodeURIComponent(candidate.caselist_slug)}/schools/${encodeURIComponent(candidate.school_slug)}/teams/${encodeURIComponent(candidate.team_slug)}`;
+  try {
+    const [rounds, cites] = await Promise.all([
+      caselistGet(`${basePath}/rounds`, token).catch(() => []),
+      caselistGet(`${basePath}/cites`, token).catch(() => []),
+    ]);
+    const fmtRounds = (rounds || []).slice(0, 12).map((r) => ({
+      side: r.side || '',
+      tournament: r.tournament || '',
+      round: r.round || '',
+      report: String(r.report || '').slice(0, 220),
+      opensource: r.opensource ? String(r.opensource).split('/').pop() : null,
+    }));
+    const fmtCites = (cites || []).slice(0, 8).map((c) => ({
+      title: c.title || 'Untitled Cite',
+      excerpt: stripHtmlTags(c.cites || '').slice(0, 240),
+    }));
+    teamWikiEnrichCache.set(key, { fetchedAt: Date.now(), rounds: fmtRounds, cites: fmtCites });
+    candidate.enriched_rounds = fmtRounds;
+    candidate.enriched_cites = fmtCites;
+  } catch {
+    // Non-fatal enrichment
+  }
+}
+
 /**
- * Search OpenCaselist's Apache Solr index across selected debate formats, deduplicate by team, and return structured hits.
+ * Search OpenCaselist's Apache Solr index (cites + full-text .docx open-source files) across selected debate formats.
+ * Automatically runs a broader conceptual fallback if a strict Boolean query returns few teams, and enriches top
+ * candidate teams with their actual wiki round reports (Aff/Neg) & cites.
  */
-export async function searchOpenCaselistFullText({ token, query, formats = ['ALL'] }) {
+export async function searchOpenCaselistFullText({ token, query, broadQuery = null, formats = ['ALL'] }) {
   const sanitized = sanitizeSolrQuery(query);
+  const sanitizedBroad = broadQuery ? sanitizeSolrQuery(broadQuery) : '';
   if (!sanitized) {
     throw new Error('Search query cannot be empty.');
   }
@@ -542,40 +607,16 @@ export async function searchOpenCaselistFullText({ token, query, formats = ['ALL
   const shards = await resolveSearchShards(formats, token);
   const allRawHits = [];
   let rateLimited = false;
+  let usedBroadFallback = false;
 
   for (let i = 0; i < shards.length; i++) {
     const shard = shards[i];
-    const cacheKey = `${shard.slug.toLowerCase()}::${sanitized.toLowerCase()}`;
-    const cached = searchCache.get(cacheKey);
-    let rows = null;
-
-    if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
-      rows = cached.items;
-    } else {
-      try {
-        rows = await caselistGet(
-          `/search?q=${encodeURIComponent(sanitized)}&shard=${encodeURIComponent(shard.slug)}`,
-          token
-        );
-        if (Array.isArray(rows)) {
-          searchCache.set(cacheKey, { fetchedAt: Date.now(), items: rows });
-        } else {
-          rows = [];
-        }
-      } catch (err) {
-        const msg = String(err.message || '');
-        if (msg.includes('429') || msg.toLowerCase().includes('4 searches')) {
-          rateLimited = true;
-          break;
-        }
-        if (msg.toLowerCase().includes('unauthorized') || msg.toLowerCase().includes('expired')) {
-          throw err;
-        }
-        rows = [];
-      }
+    const out = await runSingleShardSearch(shard, sanitized, token);
+    if (out.rateLimited) {
+      rateLimited = true;
+      break;
     }
-
-    for (const r of rows || []) {
+    for (const r of out.rows) {
       allRawHits.push({
         ...r,
         _format: shard.format,
@@ -585,59 +626,101 @@ export async function searchOpenCaselistFullText({ token, query, formats = ['ALL
     }
   }
 
-  // Group raw hits by (caselist, school, team) so each team has all its matched cites/docs together
-  const grouped = new Map();
-  for (const hit of allRawHits) {
-    const caselist = hit.caselist || hit._shard_slug || '';
-    const school = hit.school || '';
-    const team = hit.team || '';
-    const isFileOnly = !team && hit.path;
-    const key = isFileOnly
-      ? `file::${caselist}::${hit.path}`
-      : `${caselist.toLowerCase()}::${school.toLowerCase()}::${team.toLowerCase()}`;
+  // Helper to group hits by team
+  const buildGrouped = (hits) => {
+    const grouped = new Map();
+    for (const hit of hits) {
+      const caselist = hit.caselist || hit._shard_slug || '';
+      const school = hit.school || '';
+      const team = hit.team || '';
+      const isFileOnly = !team && hit.path;
+      const key = isFileOnly
+        ? `file::${caselist}::${hit.path}`
+        : `${caselist.toLowerCase()}::${school.toLowerCase()}::${team.toLowerCase()}`;
 
-    if (!grouped.has(key)) {
-      const teamPath = school && team ? `${caselist}/${school}/${team}` : hit.path || caselist;
-      grouped.set(key, {
-        key,
-        format: hit._format,
-        format_label: hit._format_label,
-        caselist_slug: caselist,
-        caselist_name: hit.caselist_display_name || caselist,
-        school_slug: school,
-        school_display: hit.school_display_name || school || (hit._format === 'OPENEV' ? 'Open Evidence' : ''),
-        team_slug: team,
-        team_display: hit.team_display_name || team || hit.title || 'OpenEv File',
-        wiki_url: `https://opencaselist.com/${teamPath.split('/').map(encodeURIComponent).join('/')}`,
-        hit_count: 0,
-        matches: [],
-      });
-    }
+      if (!grouped.has(key)) {
+        const teamPath = school && team ? `${caselist}/${school}/${team}` : hit.path || caselist;
+        grouped.set(key, {
+          key,
+          format: hit._format,
+          format_label: hit._format_label,
+          caselist_slug: caselist,
+          caselist_name: hit.caselist_display_name || caselist,
+          school_slug: school,
+          school_display: hit.school_display_name || school || (hit._format === 'OPENEV' ? 'Open Evidence' : ''),
+          team_slug: team,
+          team_display: hit.team_display_name || team || hit.title || 'OpenEv File',
+          wiki_url: `https://opencaselist.com/${teamPath.split('/').map(encodeURIComponent).join('/')}`,
+          hit_count: 0,
+          file_hit_count: 0,
+          matches: [],
+          enriched_rounds: [],
+          enriched_cites: [],
+        });
+      }
 
-    const entry = grouped.get(key);
-    entry.hit_count += 1;
-    if (entry.matches.length < 5) {
-      const rawSnippet = hit.snippet || '';
-      entry.matches.push({
-        type: hit.type || 'cite',
-        title: hit.title || (hit.path ? hit.path.split('/').pop() : 'Disclosed Entry'),
-        snippet_html: rawSnippet.slice(0, 420),
-        snippet_text: stripHtmlTags(rawSnippet).slice(0, 380),
-        path: hit.path || '',
-        download_path: hit.download_path || null,
-      });
+      const entry = grouped.get(key);
+      entry.hit_count += 1;
+      if (hit.type === 'file') entry.file_hit_count += 1;
+      const title = hit.title || (hit.path ? hit.path.split('/').pop() : 'Disclosed Entry');
+      const alreadyHasTitle = entry.matches.some((m) => m.title === title && m.type === (hit.type || 'cite'));
+      if (entry.matches.length < 6 && !alreadyHasTitle) {
+        const rawSnippet = hit.snippet || '';
+        entry.matches.push({
+          type: hit.type || 'cite',
+          title,
+          snippet_html: rawSnippet.slice(0, 480),
+          snippet_text: stripHtmlTags(rawSnippet).slice(0, 440),
+          path: hit.path || '',
+          download_path: hit.download_path || null,
+        });
+      }
     }
+    return [...grouped.values()].sort(
+      (a, b) => (b.file_hit_count * 2 + b.hit_count) - (a.file_hit_count * 2 + a.hit_count)
+    );
+  };
+
+  let teams = buildGrouped(allRawHits);
+
+  // If the strict Boolean query returned fewer than 6 teams and we have rate-limit headroom, run the broader conceptual fallback
+  if (teams.length < 6 && !rateLimited && sanitizedBroad && sanitizedBroad.toLowerCase() !== sanitized.toLowerCase() && shards.length <= 2) {
+    usedBroadFallback = true;
+    for (let i = 0; i < shards.length; i++) {
+      const shard = shards[i];
+      const out = await runSingleShardSearch(shard, sanitizedBroad, token);
+      if (out.rateLimited) {
+        rateLimited = true;
+        break;
+      }
+      for (const r of out.rows) {
+        allRawHits.push({
+          ...r,
+          _format: shard.format,
+          _format_label: shard.label,
+          _shard_slug: shard.slug,
+        });
+      }
+    }
+    teams = buildGrouped(allRawHits);
   }
 
-  const teams = [...grouped.values()].sort((a, b) => b.hit_count - a.hit_count);
+  // Enrich top 10 matched teams with actual wiki /rounds (Aff vs Neg!) & /cites (not subject to search rate limit)
+  const toEnrich = teams.filter((t) => t.school_slug && t.team_slug).slice(0, 10);
+  if (toEnrich.length > 0) {
+    await Promise.all(toEnrich.map((t) => enrichCandidateWiki(t, token)));
+  }
 
   return {
     shards_searched: shards,
     sanitized_query: sanitized,
+    broad_query_used: usedBroadFallback ? sanitizedBroad : null,
     total_raw_hits: allRawHits.length,
     total_teams: teams.length,
+    enriched_teams: toEnrich.length,
     rate_limited: rateLimited,
     teams,
   };
 }
+
 
